@@ -560,13 +560,6 @@ namespace GhostDesk
             }
 
             string blockReason;
-            if (StorageSafety.IsOnPublicDesktop(normalized))
-            {
-                ShowStorageWarning(
-                    "该文件位于公共桌面，普通用户无权限修改。请以管理员身份运行 GhostDesk 后再收纳。");
-                return;
-            }
-
             if (!StorageSafety.TryProbeFree(normalized, out blockReason))
             {
                 ShowStorageWarning(
@@ -632,9 +625,14 @@ namespace GhostDesk
 
                 if (!hiddenOk)
                 {
+                    // 公共桌面（所有用户共用）的图标 ACL 只给普通用户读权限，
+                    // 隐藏属性改不了。这里不拦收纳，也不引导用户去提权——
+                    // 程序一旦以管理员身份运行，系统 UIPI 会挡掉资源管理器的拖放，
+                    // 用户就彻底拖不进来了。
                     ShowStorageWarning(
-                        "已加入分区，但隐藏桌面图标失败：\n" +
-                        normalized + "\n\n" + hideReason);
+                        StorageSafety.IsOnPublicDesktop(normalized)
+                            ? "已加入分区。这个图标在公共桌面（所有用户共用），普通权限改不了它的隐藏属性，所以桌面上的图标会继续显示。"
+                            : "已加入分区，但隐藏桌面图标失败：\n" + normalized + "\n\n" + hideReason);
                 }
 
                 return;
