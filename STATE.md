@@ -1,18 +1,19 @@
 # STATE —— 唯一事实源
 
-最后更新：2026-12-02 16:50 by 定时任务与 STATE（本会话）
+最后更新：2026-12-05 02:14 by 分区贴边与发布（本会话）
 
 > 规矩：动任何文件之前先读这份；要走的时候把这份补上。多个会话同时开的时候，靠下面的「占用」和「会话登记」两张表不打架。
 
 ## 现在在做什么
 
-`v1.4.8` 已发布：公共桌面的快捷方式不再被挡在分区外（普通权限改不了隐藏属性时只提示、不拒绝，也不再引导用户以管理员身份运行）。commit `6286a90 Release GhostDesk v1.4.8`，tag `v1.4.8`，Release 上 `GhostDesk-Setup-1.4.8.exe`(2584719 B) 与 `GhostDesk-v1.4.8-win-x64.zip`(430096 B) 都在，`/releases/latest` 已指向它。`bin\GhostDesk.exe` 是 2026-12-01 20:05 编的同内容旧号版本（Version 还标 1.4.7），进程 27992 在跑；**等用户点「检查更新」升到 1.4.8**。
+`v1.4.9` 已发布，等用户自己点「检查更新」（他明确说过：**别动他本地在跑的版本**）。这一版三件事：①贴边分区收起/展开后按真实尺寸重新贴回原来那条边（贴右的窄条不再往左缩一截）；②收起的一字形分区也显示标题；③右键「在记事本中编辑」不再只认 `.txt`（`.bat/.cmd/.ps1/.reg/.ini/.log/.md/.json` 等都能编，拖进来的快捷方式先解出真实文件）。commit `6e8fd5a Release GhostDesk v1.4.9`，tag `v1.4.9`，Release 上 `GhostDesk-Setup-1.4.9.exe`(2585609 B) 与 `GhostDesk-v1.4.9-win-x64.zip`(431200 B) 都在且 HEAD 200 验过。
+本机 `bin\GhostDesk.exe` 仍是 2026-12-01 20:05 编的旧内容（Version 标 1.4.7，进程 27992），2026-12-05 这几处修复**没有**编进他本地这份，只能靠他自己点更新。
 
 ## 下次从哪继续
 
-- 上次停在哪：`v1.4.8` 已发布（tag `v1.4.8`，commit `6286a90`），本机 `bin` 里跑着同内容的旧号版本（27992），等用户点更新。
-- 下次先执行什么：等用户升级后验收两件事——设置页「执行日期」、公共桌面图标能否拖进分区；下一次发包走「改 `src\AppInfo.cs` 的 `Version` → 更新 `README.md` 两条下载链接 → 复制 `src`/`assets`/`build*.ps1`/`installer.iss`/`README.md` 到 `%TEMP%` 副本里跑 `.\build-installer.ps1`（`bin\GhostDesk.exe` 常被运行中的进程占用）→ commit / tag / push → `gh release create` 传 dist 里两个文件」。
-- 不预期换哪条路：不引入 `.csproj` / MSBuild，继续用 `build.ps1` 里的 `csc.exe` 单条命令编译；不把 `src` 拆成多项目；不改成「搬动用户文件」的收纳方式（见「已知的坑」第一条）。
+- 上次停在哪：`v1.4.9` 已发布（tag `v1.4.9`，commit `6e8fd5a`），本机 `bin` 还是旧号旧内容（27992 在跑），等用户自己点更新。
+- 下次先执行什么：等用户升级到 1.4.9 后验收——①贴右的竖直分区收起时窄条是否紧贴屏幕右边、展开后是否仍贴右；②收起的分区里标题是否可见（竖排/横排两种朝向）；③对 `.bat` 之类文件右键「在记事本中编辑」是否直接出来。若还有位置问题，先看 `RegionControl.KeepDockedEdgeAfterResize`（band = 24.0）和 `DesktopWindow.BuildRegions` 里的 `RealignAfterRestore()`。
+- 不预期换哪条路：不引入 `.csproj` / MSBuild，继续用 `build.ps1` 里的 `csc.exe` 单条命令编译；不把 `src` 拆成多项目；不改成「搬动用户文件」的收纳方式（见「已知的坑」第一条）；**不替用户升级他本机的运行版本**（他习惯了点「检查更新」自己装）。
 
 ## 占用（同一块地只许一个会话动，改完就删这一整行）
 
@@ -23,17 +24,20 @@
 
 | 会话 | 管什么 | 最后活动 | 备注 |
 |---|---|---|---|
-| 定时任务与 STATE（本会话） | `src\ScheduledTask*.cs`、`AppConfig.cs`、`RegionControl.cs`（公共桌面拦截）、`STATE.md` | 2026-12-02 16:50 | 一次性日期改造 + 公共桌面拖放修复 + 发布 v1.4.7 / v1.4.8 |
+| 分区贴边与发布（本会话） | `src\RegionControl.cs`、`DesktopWindow.cs`、`AppInfo.cs`、`README.md`、`STATE.md` | 2026-12-05 02:14 | 分区标题 + 贴边对齐 + 记事本编辑扩展名，发布 v1.4.9 |
+| 定时任务与 STATE（前一会话） | `src\ScheduledTask*.cs`、`AppConfig.cs`、`RegionControl.cs`（公共桌面拦截）、`STATE.md` | 2026-12-02 16:50 | 一次性日期改造 + 公共桌面拖放修复 + 发布 v1.4.7 / v1.4.8 |
 
 「未登记等于没在跑」这条是有意的：我看不到别人的会话，唯一能确认的方式就是它在上面留过一行。
 
 ## 待办
 
-- 等用户点「检查更新」把本机升到 1.4.8，验收：①设置页「执行日期」的 `自动（今天 / 明天）` 对不对、日历能不能选到想要的日期；②公共桌面的 `Nano.lnk` 能不能拖进分区（能进、桌面图标会留着）。
+- 等用户点「检查更新」升到 1.4.9，验收：①贴右竖直分区收起时窄条是否紧贴右边、展开后是否还在右边；②收起的分区里标题是否显示；③`.bat` 等文本文件右键「在记事本中编辑」是否直接出现。
+- 用户升到 1.4.9 后，贴右分区的 `X` 会被自动纠正成「工作区右边 − 窄条宽度」，如果他觉得位置跟以前不一样，先问他要不要保留。
 - 旧的过期一次性任务（设置页里「抢刀 · 2026-11-01 11:55」那条）需要重新打开保存一次才会滚到新日期，保存后仍是「已暂停」，要手动点「启用」。
 
 ## 最近改动
 
+- 2026-12-05 02:14：发布 `v1.4.9`。`RegionControl.SetCollapsed` 记下变化前的宽高，改完尺寸调新的 `KeepDockedEdgeAfterResize`（band 24，按「变化前的左/右/上/下边贴着工作区哪条边」决定重新贴哪条），`DesktopWindow.AddRegion` 注入 `SetWorkspaceProvider(GetUsableRect)`，`BuildRegions` 结尾对每个分区调 `RealignAfterRestore()` + `ApplyDockSettings()`（启动时也纠正一次）；`UpdateDockChrome` 让收起的分区也显示标题；`CanEditInNotepad` 增加文本扩展名白名单并解 `.lnk` 真实目标。版本 1.4.8→1.4.9、README 两条链接同步；commit `6e8fd5a`、tag `v1.4.9`、`gh release create` 两个资产（2585609 / 431200 B）。**没有重新编译他本机的 `bin`，也没重启 27992**（按他要求）。
 - 2026-12-02 16:49：发布 `v1.4.8`。`src\RegionControl.cs` 的 `AddPath` 删掉「公共桌面 → 弹管理员提示并拒绝」的硬拦截，"隐藏失败"改为只提示；版本 1.4.7→1.4.8、`README.md` 两条下载链接同步；commit `6286a90`、tag `v1.4.8`、`gh release create` 两个资产。
 - 2026-12-01 20:05：公共桌面拖不进分区排查。根因是 `AddPath` 里的硬拦截，不是权限缺失；`C:\Users\Public\Desktop\*.lnk` 的 ACL 只给 `NT AUTHORITY\INTERACTIVE` 读执行权，普通权限写不进隐藏属性。用户当时一度以管理员身份运行，那会让 UIPI 掐掉 OLE 拖放（比公共桌面那点问题严重得多），已回退到普通权限。
 - 2026-11-24 14:04：发布 `v1.4.7`。`src\AppInfo.cs` 版本号 1.4.6→1.4.7，`README.md` 两条下载链接换成 1.4.7；commit `52fbff5` 推 `main`，打 tag `v1.4.7`，`gh release create` 传了 `GhostDesk-Setup-1.4.7.exe`(2584699 B) 与 `GhostDesk-v1.4.7-win-x64.zip`(430059 B)。安装包是在仓库外副本（`%TEMP%\GhostDesk-rel-*`）里编的，因为 `bin\GhostDesk.exe` 被运行中的 1.4.6 占着。
@@ -56,6 +60,8 @@
 10. **一次性任务的日期是「保存时重算」，不是存死的**：`OnceDate` 空 = 自动（这个时间今天还没过就今天，过了就明天），非空 = 用户自选的 `yyyy-MM-dd`（若选的那天该时间已过，同样顺延到次日）。`ScheduledTaskWindow.Confirm_Click` 对 `once` 模式**每次保存都调 `CalculateFirstRunUtc`**，别改回「只在计划签名变化时才重算」——那样过期任务会永远停在过去日期，`GetDueOccurrence` 的 2 分钟宽限之外永不触发。
 11. **`git push` 会卡在死代理上**：本机 shell 环境里 `HTTPS_PROXY/HTTP_PROXY/ALL_PROXY` 都是 `http://127.0.0.1:65532`（nano 的代理口），它没开时 git 报 `Failed to connect to github.com port 443 via 127.0.0.1`。设成空字符串没用，必须先 `Remove-Item env:HTTPS_PROXY,env:HTTP_PROXY,env:ALL_PROXY,env:https_proxy,env:http_proxy,env:all_proxy` 再 `git push` / `gh release create`（本机能直连 GitHub）。
 12. **别用「以管理员身份运行」修权限问题**：提权后普通权限的 explorer.exe 拖不动到 GhostDesk（UIPI 掐 OLE 拖放），整个拖放功能全废，比公共桌面那点小毛病严重。`src\app.manifest` 是 `asInvoker`，自启写在 `HKCU\...\Run`（`Program.cs:1051 / :1088`），本来就没法静默提权——所以两条路天然互斥，保持普通权限。
+13. **分区尺寸变了就得按新宽度重新贴边**：收起（竖向 332→44）或展开（44→332）时若只改 `Width/Height` 不动 `Left`，贴右的窄条就会留在展开时的左边界上，离屏幕右边差一大截（用户看到的「标题跑到左边」就是这么来的）。`RegionControl.KeepDockedEdgeAfterResize` 用「变化前的边」判锚点，band 24px 内算贴边；`DesktopWindow.BuildRegions` 启动时也要对每个分区调一次 `RealignAfterRestore()`，否则存盘的旧 `X` 会一直错下去。另外 `DockEdge` 会在拖动后被清成 `''`，`ApplyDockLayout` 就不管它了——靠这套 realign 兜底，别指望 `DockEdge` 还在。
+14. **收起的分区也必须有标题**：`UpdateDockChrome` 里标题的可见性只在重命名时临时隐藏（`_renameBox != null`），不要再绑到展开/收起状态上；竖排的标题 `MaxWidth` 要按 `ActualHeight` 算，否则长标题撑出屏幕。
 
 ## 关键路径与命令
 
@@ -67,7 +73,7 @@
 | 版本号 | `src\AppInfo.cs` 的 `Version = "x.y.z"` |
 | 图标 / 捐赠图 | `assets\GhostDesk.ico`、`assets\donate-alipay.jpg`、`assets\donate-wechat.png` |
 | 编译 exe | `.\build.ps1` → `bin\GhostDesk.exe` |
-| 打安装包 + 便携 zip | `.\build-installer.ps1 -Version 1.4.8`（加 `-SkipZip` 只出安装包）→ `dist\GhostDesk-Setup-1.4.8.exe`、`dist\GhostDesk-v1.4.8-win-x64.zip`；`bin` 被运行中的 exe 占用时，先把 `src`/`assets`/`build*.ps1`/`installer.iss`/`README.md` 复制到 `%TEMP%` 副本再跑 |
+| 打安装包 + 便携 zip | `.\build-installer.ps1`（版本自动读 `AppInfo.cs`）→ `dist\GhostDesk-Setup-1.4.9.exe`、`dist\GhostDesk-v1.4.9-win-x64.zip`；`bin` 被运行中的 exe 占用时，先把 `src`/`assets`/`build*.ps1`/`installer.iss`/`README.md` 复制到 `%TEMP%` 副本再跑 |
 | 安装脚本 | `installer.iss`（Inno Setup，版本由 `/DAppVersion=` 传入） |
 | 运行期配置与备份 | `%APPDATA%\GhostDesk\config.json`、`%APPDATA%\GhostDesk\backups` |
 | 文档 | `README.md`（已跟踪）、`docs\`（被忽略：`兼容与升级约定.md`、`file-hide-port.md`、`CODEX-TASK-storage-safety.md`） |
