@@ -84,6 +84,9 @@ namespace GhostDesk
         /// <summary>缩放时的尺寸吸附（返回吸附后的尺寸），由桌面层提供。</summary>
         private Func<RegionControl, double, double, Size> _sizeSnapProvider;
 
+        /// <summary>工作区（屏幕可用区域），来自桌面层；尺寸变化后靠它继续贴边。</summary>
+        private Func<Rect> _workspaceProvider;
+
         /// <summary>缩放结束回调，用于清理参考线。</summary>
         private Action<RegionControl> _resizeEndedCallback;
 
@@ -164,6 +167,18 @@ namespace GhostDesk
         public void SetDockAnchorChangedCallback(Action<RegionControl> callback)
         {
             _dockAnchorChangedCallback = callback;
+        }
+
+        /// <summary>由桌面层注入工作区尺寸，供收起 / 展开后继续贴边使用。</summary>
+        public void SetWorkspaceProvider(Func<Rect> provider)
+        {
+            _workspaceProvider = provider;
+        }
+
+        /// <summary>启动还原后调用：收起状态的分区也按真实尺寸重新贴回它原来贴着的那条边。</summary>
+        public void RealignAfterRestore()
+        {
+            KeepDockedEdgeAfterResize(_expandedWidth, _expandedHeight);
         }
 
         public void SetMaterialEditor(Action<RegionConfig> editor)
@@ -1499,6 +1514,12 @@ namespace GhostDesk
                 return;
             }
 
+            // 收起 / 展开会改变分区宽度或高度：先记下变化前的尺寸，
+            // 变完后让原本贴着屏幕某条边的分区继续贴着那条边（贴右的最明显：
+            // 宽度从 400 变 44 时若不动 Left，窄条会往左缩进去一截）。
+            double previousWidth = double.IsNaN(Width) ? _expandedWidth : Width;
+            double previousHeight = double.IsNaN(Height) ? _expandedHeight : Height;
+
             if (!_collapsed)
             {
                 _expandedWidth = Math.Max(96.0, Width);
@@ -1522,8 +1543,106 @@ namespace GhostDesk
                 StartCollapseWatch();
             }
 
+            KeepDockedEdgeAfterResize(previousWidth, previousHeight);
+
             RefreshItems();
             NotifyLayoutChanged();
+        }
+
+        /// <summary>取工作区；桌面层没注入时返回 false。</summary>
+        private bool TryGetWorkspace(out Rect work)
+        {
+            work = Rect.Empty;
+            if (_workspaceProvider == null)
+            {
+                return false;
+            }
+
+            try
+            {
+                Rect value = _workspaceProvider();
+                if (value.Width <= 0.0 || value.Height <= 0.0)
+                {
+                    return false;
+                }
+
+                work = value;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 尺寸变化后保持贴边：变化前哪条边贴着工作区，变化后就把那条边重新对齐。
+        /// 只对“原本就贴着边”的分区生效，自由摆放的分区不受影响。
+        /// </summary>
+        private void KeepDockedEdgeAfterResize(double previousWidth, double previousHeight)
+        {
+            Rect work;
+            if (!TryGetWorkspace(out work) || previousWidth <= 0.0 || previousHeight <= 0.0)
+            {
+                return;
+            }
+
+            double left = Canvas.GetLeft(this);
+            if (double.IsNaN(left))
+            {
+                left = _model.X;
+            }
+
+            double top = Canvas.GetTop(this);
+            if (double.IsNaN(top))
+            {
+                top = _model.Y;
+            }
+
+            const double band = 24.0;
+            bool anchorLeft = Math.Abs(left - work.Left) <= band;
+            bool anchorRight = Math.Abs(left + previousWidth - work.Right) <= band;
+            bool anchorTop = Math.Abs(top - work.Top) <= band;
+            bool anchorBottom = Math.Abs(top + previousHeight - work.Bottom) <= band;
+
+            if (!anchorLeft && !anchorRight && !anchorTop && !anchorBottom)
+            {
+                return;
+            }
+
+            double width = double.IsNaN(Width) ? ActualWidth : Width;
+            double height = double.IsNaN(Height) ? ActualHeight : Height;
+            if (width <= 0.0 || height <= 0.0)
+            {
+                return;
+            }
+
+            double x = left;
+            double y = top;
+            if (anchorRight)
+            {
+                x = work.Right - width;
+            }
+            else if (anchorLeft)
+            {
+                x = work.Left;
+            }
+
+            if (anchorBottom)
+            {
+                y = work.Bottom - height;
+            }
+            else if (anchorTop)
+            {
+                y = work.Top;
+            }
+
+            if (Math.Abs(x - left) < 0.5 && Math.Abs(y - top) < 0.5)
+            {
+                return;
+            }
+
+            ApplyPosition(Math.Max(0.0, x), Math.Max(0.0, y));
         }
 
         private void ApplyCollapsedDimensions()
@@ -1581,12 +1700,15 @@ namespace GhostDesk
             bool right =
                 string.Equals(edge, RegionConfig.DockRight, StringComparison.Ordinal);
             bool verticalCollapsed = _collapsed && vertical;
-            Visibility expandedContentVisibility = verticalCollapsed
-                ? Visibility.Collapsed
-                : Visibility.Visible;
 
             ConfigureDockStructure(vertical, bottom, right, verticalCollapsed);
-            _titleText.Visibility = expandedContentVisibility;
+            // 竖排收起后也要留着标题，否则一排竖条长得一模一样，分不清哪个是哪个
+            _titleText.Visibility = _renameBox == null
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            _titleText.MaxWidth = verticalCollapsed
+                ? Math.Max(48.0, ActualHeight - Padding.Top - Padding.Bottom - 44.0)
+                : 260.0;
             _launchButton.Visibility = !verticalCollapsed && _model.HasValidLaunchItems()
                 ? Visibility.Visible
                 : Visibility.Collapsed;
@@ -4119,7 +4241,8 @@ namespace GhostDesk
 
         private void EditInNotepad_Click(object sender, RoutedEventArgs e)
         {
-            if (!CanEditInNotepad())
+            string target = GetTextEditTarget();
+            if (!CanEditInNotepad() || string.IsNullOrEmpty(target))
             {
                 return;
             }
@@ -4131,7 +4254,7 @@ namespace GhostDesk
                     "notepad.exe");
                 ProcessStartInfo startInfo = new ProcessStartInfo();
                 startInfo.FileName = notepad;
-                startInfo.Arguments = "\"" + _model.Path + "\"";
+                startInfo.Arguments = "\"" + target + "\"";
                 startInfo.UseShellExecute = false;
                 Process.Start(startInfo);
             }
@@ -4748,14 +4871,77 @@ namespace GhostDesk
             return null;
         }
 
+        private static readonly string[] TextEditExtensions = new string[]
+        {
+            ".txt", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".wsf",
+            ".reg", ".inf", ".ini", ".cfg", ".conf", ".config", ".properties",
+            ".log", ".md", ".markdown", ".rst", ".tex", ".json", ".jsonc",
+            ".xml", ".xsd", ".xsl", ".yml", ".yaml", ".toml", ".csv", ".tsv",
+            ".html", ".htm", ".xhtml", ".css", ".scss", ".less",
+            ".js", ".mjs", ".cjs", ".ts", ".jsx", ".tsx", ".vue",
+            ".sql", ".py", ".java", ".c", ".cc", ".cpp", ".h", ".hpp", ".cs",
+            ".sh", ".bash", ".zsh", ".ahk", ".lua", ".rb", ".php", ".go", ".rs",
+            ".srt", ".ass", ".ssa", ".nfo", ".diff", ".patch"
+        };
+
+        /// <summary>真正要交给记事本编辑的文件：快捷方式（分区外的项）解到目标文件。</summary>
+        private string GetTextEditTarget()
+        {
+            if (IsShellItem() ||
+                string.IsNullOrEmpty(_model.Path) ||
+                !File.Exists(_model.Path))
+            {
+                return null;
+            }
+
+            string path = _model.Path;
+            if (IsShortcutPath(path))
+            {
+                string target = ResolveShortcutTargetPath(path);
+                if (string.IsNullOrEmpty(target) || !File.Exists(target))
+                {
+                    return null;
+                }
+
+                path = target;
+            }
+
+            return path;
+        }
+
         private bool CanEditInNotepad()
         {
-            if (IsShellItem() || !File.Exists(_model.Path))
+            string path = GetTextEditTarget();
+            if (string.IsNullOrEmpty(path))
             {
                 return false;
             }
 
-            return HasShellEditVerb(_model.Path) || LooksLikeTextFile(_model.Path);
+            return HasShellEditVerb(path) ||
+                HasTextFileExtension(path) ||
+                LooksLikeTextFile(path);
+        }
+
+        private static bool HasTextFileExtension(string path)
+        {
+            string extension = Path.GetExtension(path);
+            if (string.IsNullOrEmpty(extension))
+            {
+                return false;
+            }
+
+            for (int i = 0; i < TextEditExtensions.Length; i++)
+            {
+                if (string.Equals(
+                        TextEditExtensions[i],
+                        extension,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static bool HasShellEditVerb(string path)

@@ -142,6 +142,7 @@ namespace GhostDesk
             control.SetMoveCallbacks(BeginRegionMove, UpdateRegionMove, EndRegionMove);
             control.SetLayoutChangedCallback(RegionLayoutChanged);
             control.SetDockAnchorChangedCallback(DockAnchorChanged);
+            control.SetWorkspaceProvider(delegate { return GetUsableRect(); });
             control.SetResizeSnapping(ApplyResizeGuides, delegate { ClearGuides(); });
             control.SetMaterialEditor(OpenMaterialEditor);
             control.ApplyMaterial(_config);
@@ -1901,6 +1902,18 @@ namespace GhostDesk
 
             _root.Children.Add(_dragLayer);
             _root.Children.Add(_guideLayer);
+
+            // 启动还原：收起状态的分区尺寸是 44，位置却还是上次保存的，
+            // 贴右的窄条会因此离屏幕右边差一大截，这里统一按真实尺寸重新贴边。
+            foreach (RegionControl region in _regions)
+            {
+                if (region != null)
+                {
+                    region.RealignAfterRestore();
+                }
+            }
+
+            ApplyDockSettings();
             ClampAllRegionsIntoWorkspace();
         }
 
