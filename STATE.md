@@ -1,8 +1,8 @@
 # STATE —— 唯一事实源
 
-最后更新：2026-12-05 02:14 by 分区贴边与发布（本会话）
+最后更新：2026-12-05 02:43 by DSH/多Agent升级（本会话）
 
-> 规矩：动任何文件之前先读这份；要走的时候把这份补上。多个会话同时开的时候，靠下面的「占用」和「会话登记」两张表不打架。
+> 规矩：动任何文件之前先读这份；要走的时候把这份补上。多个 Agent、多个会话同时开的时候，靠下面的「占用」和「会话登记」两张表不打架。
 
 ## 现在在做什么
 
@@ -15,10 +15,12 @@
 - 下次先执行什么：等用户升级到 1.4.9 后验收——①贴右的竖直分区收起时窄条是否紧贴屏幕右边、展开后是否仍贴右；②收起的分区里标题是否可见（竖排/横排两种朝向）；③对 `.bat` 之类文件右键「在记事本中编辑」是否直接出来。若还有位置问题，先看 `RegionControl.KeepDockedEdgeAfterResize`（band = 24.0）和 `DesktopWindow.BuildRegions` 里的 `RealignAfterRestore()`。
 - 不预期换哪条路：不引入 `.csproj` / MSBuild，继续用 `build.ps1` 里的 `csc.exe` 单条命令编译；不把 `src` 拆成多项目；不改成「搬动用户文件」的收纳方式（见「已知的坑」第一条）；**不替用户升级他本机的运行版本**（他习惯了点「检查更新」自己装）。
 
-## 占用（同一块地只许一个会话动，改完就删这一整行）
+## 占用（同一块地只许一个 Agent 会话动，改完就删这一整行）
 
-| 范围 | 谁 | 开始 | 在改什么 |
-|---|---|---|---|
+| 范围 | Agent | 会话 | 开始时间 | 在改什么 |
+|---|---|---|---|---|
+
+Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），不带模型名。Agent + 会话两个一起写才算唯一。
 
 ## 会话登记（谁开着就在这填一行，关掉就划掉；没登记的不算在跑）
 
@@ -37,6 +39,9 @@
 
 ## 最近改动
 
+> 每条格式：〔时间〕Agent/会话 做了什么 → 结论落在 路径。历史条目按原样保留，不追溯。
+
+- 2026-12-05 02:43：DSH/多Agent升级（本会话）把 `STATE.md` 升到多 Agent 格式（占用表 5 列、最近改动格式说明、「Agent 与分工」加 Agent 列），新增 `AGENTS.md`（开工四步 + 跨 Agent 规矩 + 项目硬约束）。改动只涉及表头和规矩，历史条目原样未动；`STATE.md` 备份为 `STATE.md.bak-multiagent-20261205-024241`。
 - 2026-12-05 02:14：发布 `v1.4.9`。`RegionControl.SetCollapsed` 记下变化前的宽高，改完尺寸调新的 `KeepDockedEdgeAfterResize`（band 24，按「变化前的左/右/上/下边贴着工作区哪条边」决定重新贴哪条），`DesktopWindow.AddRegion` 注入 `SetWorkspaceProvider(GetUsableRect)`，`BuildRegions` 结尾对每个分区调 `RealignAfterRestore()` + `ApplyDockSettings()`（启动时也纠正一次）；`UpdateDockChrome` 让收起的分区也显示标题；`CanEditInNotepad` 增加文本扩展名白名单并解 `.lnk` 真实目标。版本 1.4.8→1.4.9、README 两条链接同步；commit `6e8fd5a`、tag `v1.4.9`、`gh release create` 两个资产（2585609 / 431200 B）。**没有重新编译他本机的 `bin`，也没重启 27992**（按他要求）。
 - 2026-12-02 16:49：发布 `v1.4.8`。`src\RegionControl.cs` 的 `AddPath` 删掉「公共桌面 → 弹管理员提示并拒绝」的硬拦截，"隐藏失败"改为只提示；版本 1.4.7→1.4.8、`README.md` 两条下载链接同步；commit `6286a90`、tag `v1.4.8`、`gh release create` 两个资产。
 - 2026-12-01 20:05：公共桌面拖不进分区排查。根因是 `AddPath` 里的硬拦截，不是权限缺失；`C:\Users\Public\Desktop\*.lnk` 的 ACL 只给 `NT AUTHORITY\INTERACTIVE` 读执行权，普通权限写不进隐藏属性。用户当时一度以管理员身份运行，那会让 UIPI 掐掉 OLE 拖放（比公共桌面那点问题严重得多），已回退到普通权限。
@@ -81,13 +86,15 @@
 | 仓库 | `github.com/axuanya7/GhostDesk` |
 | 手工备份区 | `.backups\`（14 个文件，未跟踪）、根目录 `README.md.20261021-194300.bak` |
 
-## 会话分工（同一时间同一块地只许一个会话）
+## Agent 与分工（同一时间同一块地只许一个 Agent 会话）
 
-| 会话 | 管什么 | 不碰什么 |
-|---|---|---|
-| 文档与 STATE | `STATE.md`、`README.md`、`docs\` | 不碰 `src`、不打包 |
-| 分区与窗口 UI | `src\RegionControl.cs`、`DesktopWindow.cs`、`GlassTheme.cs`、`TrayMenuTheme.cs`、各类 Window | 不动 `Updater`/发布流程 |
-| 设置与配置 | `src\SettingsWindow.cs`、`AppConfig.cs`、`ItemStorage.cs`、`StorageSafety.cs` | 不动收纳交互主循环 |
-| 启动 / 定时任务 | `src\AppScanner.cs`、`ScheduledTask*.cs`、`AppPickerWindow.cs` | 不动设置页布局 |
-| 更新与发布 | `src\UpdateChecker.cs`、`UpdateNotificationWindow.cs`、`Updater.cs`、`build*.ps1`、`installer.iss`、`dist\` | 不动业务代码 |
-| QA | `qa\`、`.testdata\`、`tests\` | 只读代码，不改代码 |
+写清哪个 Agent 的哪个会话管哪块。同一个 Agent 可以管几块，同一块别派两个。
+
+| Agent | 会话 | 管什么 | 不碰什么 |
+|---|---|---|---|
+| 〔Agent〕 | 文档与 STATE | `STATE.md`、`README.md`、`docs\` | 不碰 `src`、不打包 |
+| 〔Agent〕 | 分区与窗口 UI | `src\RegionControl.cs`、`DesktopWindow.cs`、`GlassTheme.cs`、`TrayMenuTheme.cs`、各类 Window | 不动 `Updater`/发布流程 |
+| 〔Agent〕 | 设置与配置 | `src\SettingsWindow.cs`、`AppConfig.cs`、`ItemStorage.cs`、`StorageSafety.cs` | 不动收纳交互主循环 |
+| 〔Agent〕 | 启动 / 定时任务 | `src\AppScanner.cs`、`ScheduledTask*.cs`、`AppPickerWindow.cs` | 不动设置页布局 |
+| 〔Agent〕 | 更新与发布 | `src\UpdateChecker.cs`、`UpdateNotificationWindow.cs`、`Updater.cs`、`build*.ps1`、`installer.iss`、`dist\` | 不动业务代码 |
+| 〔Agent〕 | QA | `qa\`、`.testdata\`、`tests\` | 只读代码，不改代码 |
