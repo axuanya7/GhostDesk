@@ -11,6 +11,7 @@ using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
 
 namespace GhostDesk
 {
@@ -67,6 +68,7 @@ namespace GhostDesk
         private static Style _settingsRadioButtonStyle;
         private static Style _settingsSliderStyle;
         private static Style _settingsTextBoxStyle;
+        private static ImageSource _cachedAppIcon;
 
         private const string IconRegionsPath =
             "M 3,3 L 10.5,3 L 10.5,10.5 L 3,10.5 Z M 13.5,3 L 21,3 L 21,8.5 L 13.5,8.5 Z M 13.5,11.5 L 21,11.5 L 21,21 L 13.5,21 Z M 3,13.5 L 10.5,13.5 L 10.5,21 L 3,21 Z";
@@ -191,6 +193,12 @@ namespace GhostDesk
             Foreground = GlassTheme.TextPrimaryBrush;
             UseLayoutRounding = true;
             SnapsToDevicePixels = true;
+
+            ImageSource appIcon = GetApplicationIconSource();
+            if (appIcon != null)
+            {
+                Icon = appIcon;
+            }
 
             SourceInitialized += SettingsWindow_SourceInitialized;
             Closed += delegate
@@ -454,8 +462,167 @@ namespace GhostDesk
             return grid;
         }
 
+        private static ImageSource GetApplicationIconSource()
+        {
+            if (_cachedAppIcon != null)
+            {
+                return _cachedAppIcon;
+            }
+
+            // 1. 优先尝试读取旁路或上级 assets\GhostDesk.ico 中的最高分辨率帧（256x256）
+            try
+            {
+                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                string[] candidates = new string[]
+                {
+                    Path.Combine(baseDir, "assets\\GhostDesk.ico"),
+                    Path.Combine(baseDir, "..\\assets\\GhostDesk.ico"),
+                    Path.Combine(baseDir, "..\\..\\assets\\GhostDesk.ico")
+                };
+
+                for (int i = 0; i < candidates.Length; i++)
+                {
+                    string candidate = Path.GetFullPath(candidates[i]);
+                    if (!File.Exists(candidate))
+                    {
+                        continue;
+                    }
+
+                    IconBitmapDecoder decoder = new IconBitmapDecoder(
+                        new Uri(candidate, UriKind.Absolute),
+                        BitmapCreateOptions.PreservePixelFormat,
+                        BitmapCacheOption.OnLoad);
+                    BitmapFrame best = null;
+                    int bestWidth = 0;
+                    for (int f = 0; f < decoder.Frames.Count; f++)
+                    {
+                        BitmapFrame frame = decoder.Frames[f];
+                        if (frame != null && frame.PixelWidth > bestWidth)
+                        {
+                            best = frame;
+                            bestWidth = frame.PixelWidth;
+                        }
+                    }
+
+                    if (best != null)
+                    {
+                        if (best.CanFreeze)
+                        {
+                            best.Freeze();
+                        }
+                        _cachedAppIcon = best;
+                        return _cachedAppIcon;
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            // 2. 安装版/独立 exe：通过 Shell 图像工厂直接从当前 exe 提取高清 256x256 嵌入图标
+            try
+            {
+                System.Reflection.Assembly entry = System.Reflection.Assembly.GetEntryAssembly();
+                string exePath = entry != null ? entry.Location : null;
+                if (!string.IsNullOrEmpty(exePath) && File.Exists(exePath))
+                {
+                    Guid factoryGuid = new Guid("BCC18B79-BA16-442F-80C4-8A59C30C463B");
+                    NativeMethods.IShellItemImageFactory factory;
+                    NativeMethods.SHCreateItemFromParsingName(
+                        exePath,
+                        IntPtr.Zero,
+                        ref factoryGuid,
+                        out factory);
+                    if (factory != null)
+                    {
+                        IntPtr hBitmap;
+                        factory.GetImage(
+                            new NativeMethods.SIZE(256, 256),
+                            NativeMethods.SIIGBF_BIGGERSIZEOK | NativeMethods.SIIGBF_ICONONLY,
+                            out hBitmap);
+                        if (hBitmap != IntPtr.Zero)
+                        {
+                            try
+                            {
+                                BitmapSource shellBmp = Imaging.CreateBitmapSourceFromHBitmap(
+                                    hBitmap,
+                                    IntPtr.Zero,
+                                    Int32Rect.Empty,
+                                    BitmapSizeOptions.FromEmptyOptions());
+                                if (shellBmp.CanFreeze)
+                                {
+                                    shellBmp.Freeze();
+                                }
+                                _cachedAppIcon = shellBmp;
+                                return _cachedAppIcon;
+                            }
+                            finally
+                            {
+                                NativeMethods.DeleteObject(hBitmap);
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            // 3. 兜底：ExtractAssociatedIcon
+            try
+            {
+                System.Reflection.Assembly entry = System.Reflection.Assembly.GetEntryAssembly();
+                string exePath = entry != null ? entry.Location : null;
+                if (!string.IsNullOrEmpty(exePath) && File.Exists(exePath))
+                {
+                    using (System.Drawing.Icon assoc = System.Drawing.Icon.ExtractAssociatedIcon(exePath))
+                    {
+                        if (assoc != null)
+                        {
+                            BitmapSource fallbackBmp = Imaging.CreateBitmapSourceFromHIcon(
+                                assoc.Handle,
+                                Int32Rect.Empty,
+                                BitmapSizeOptions.FromEmptyOptions());
+                            if (fallbackBmp.CanFreeze)
+                            {
+                                fallbackBmp.Freeze();
+                            }
+                            _cachedAppIcon = fallbackBmp;
+                            return _cachedAppIcon;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            return null;
+        }
+
         private static UIElement CreateBrandEmblem(double size)
         {
+            ImageSource iconSource = GetApplicationIconSource();
+            if (iconSource != null)
+            {
+                Image img = new Image();
+                img.Width = size;
+                img.Height = size;
+                img.Source = iconSource;
+                img.Stretch = Stretch.Uniform;
+                img.SnapsToDevicePixels = true;
+                img.UseLayoutRounding = true;
+                RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+                img.Effect = new DropShadowEffect
+                {
+                    Color = Colors.Black,
+                    BlurRadius = Math.Max(8, size * 0.22),
+                    ShadowDepth = 2,
+                    Opacity = 0.35
+                };
+                return img;
+            }
+
             Border emblem = new Border();
             emblem.Width = size;
             emblem.Height = size;
@@ -4296,10 +4463,8 @@ namespace GhostDesk
         {
             double width = 360;
             double height = 180;
-            double left = SystemParameters.WorkArea.Left;
-            double top = SystemParameters.WorkArea.Top;
-            double x = left + ((SystemParameters.WorkArea.Width - width) / 2.0);
-            double y = top + ((SystemParameters.WorkArea.Height - height) / 2.0);
+            double x = Math.Max(0.0, (SystemParameters.WorkArea.Width - width) / 2.0);
+            double y = Math.Max(0.0, (SystemParameters.WorkArea.Height - height) / 2.0);
 
             RegionConfig region = new RegionConfig();
             region.Id = Guid.NewGuid().ToString("N");

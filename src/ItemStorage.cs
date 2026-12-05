@@ -164,6 +164,20 @@ namespace GhostDesk
         /// </summary>
         internal static string CreateShortcutFor(string targetPath, out string error)
         {
+            bool createdNew;
+            return CreateShortcutFor(targetPath, out createdNew, out error);
+        }
+
+        /// <summary>
+        /// 在目标所在目录创建指向它的 .lnk 快捷方式；若复用了原目录已有的同名快捷方式，
+        /// createdNew 返回 false，调用方不应将其标记为代建快捷方式，避免后续误删用户原有 .lnk。
+        /// </summary>
+        internal static string CreateShortcutFor(
+            string targetPath,
+            out bool createdNew,
+            out string error)
+        {
+            createdNew = false;
             error = null;
             string normalizedTarget = NormalizePath(targetPath);
             if (string.IsNullOrEmpty(normalizedTarget) ||
@@ -203,6 +217,7 @@ namespace GhostDesk
                             normalizedTarget,
                             StringComparison.OrdinalIgnoreCase))
                     {
+                        createdNew = false;
                         return linkPath;
                     }
 
@@ -282,6 +297,7 @@ namespace GhostDesk
                     return null;
                 }
 
+                createdNew = true;
                 return linkPath;
             }
             catch (Exception ex)

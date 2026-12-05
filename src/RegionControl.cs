@@ -593,9 +593,11 @@ namespace GhostDesk
             if (!onDesktop &&
                 !normalized.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
             {
+                bool createdNewShortcut;
                 string shortcutError;
                 string linkPath = ItemStorage.CreateShortcutFor(
                     normalized,
+                    out createdNewShortcut,
                     out shortcutError);
                 if (string.IsNullOrEmpty(linkPath))
                 {
@@ -606,7 +608,9 @@ namespace GhostDesk
                 }
 
                 referencePath = linkPath;
-                sourcePath = normalized;
+                // 只有确实由 GhostDesk 新生成的代建 .lnk 才记录 OriginalPath；
+                // 若复用了原目录用户已有的同名 .lnk，则按普通外部快捷方式引用处理，避免后续误删。
+                sourcePath = createdNewShortcut ? normalized : "";
             }
 
             bool wasHidden = onDesktop && ItemStorage.IsHidden(referencePath);
@@ -4532,8 +4536,9 @@ namespace GhostDesk
                     }
                 }
 
-                // 若隐藏属性是我们加的，恢复它
+                // 若隐藏属性是我们加的，且收纳前并非原本隐藏，恢复它
                 if (_model.HiddenByGhostDesk &&
+                    _model.HiddenBeforeGhostDesk != true &&
                     !string.IsNullOrEmpty(original) &&
                     (File.Exists(original) || Directory.Exists(original)))
                 {
@@ -4575,6 +4580,16 @@ namespace GhostDesk
                 return;
             }
 
+            // 桌面收纳项由 GhostDesk 加过隐藏属性时，送入回收站前先清除 Hidden 属性，
+            // 否则用户在回收站点击「还原」后回到桌面的文件仍处于隐藏不可见状态。
+            bool clearedHiddenBeforeRecycle = false;
+            if (onDesktop &&
+                _model.HiddenByGhostDesk &&
+                _model.HiddenBeforeGhostDesk != true)
+            {
+                clearedHiddenBeforeRecycle = StorageSafety.ClearHiddenAttribute(_model.Path);
+            }
+
             try
             {
                 if (Directory.Exists(_model.Path))
@@ -4599,6 +4614,14 @@ namespace GhostDesk
             }
             catch (Exception ex)
             {
+                // 若删除被取消或失败且原路径仍在，重新按收纳状态压回隐藏属性
+                if (clearedHiddenBeforeRecycle &&
+                    (File.Exists(_model.Path) || Directory.Exists(_model.Path)))
+                {
+                    string ignoreReason;
+                    StorageSafety.SetHiddenAttribute(_model.Path, false, out ignoreReason);
+                }
+
                 ShowError("删除失败", ex);
             }
         }

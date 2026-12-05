@@ -1,19 +1,24 @@
 # STATE —— 唯一事实源
 
-最后更新：2026-12-05 23:53 by Antigravity/项目分析与设置页重构
+最后更新：2026-12-06 00:17 by Antigravity/项目分析与设置页重构
 
 > 规矩：动任何文件之前先读这份；要走的时候把这份补上。多个 Agent、多个会话同时开的时候，靠下面的「占用」和「会话登记」两张表不打架。
 
 ## 现在在做什么
 
-1. **设置界面 UI 重构已完成并可沙盒测试**：`src\SettingsWindow.cs` 已重新设计为 3 大分组、7 分页（分区管理 / 外观与贴边 / 隐身与交互 / 一键启动 / 定时启动 / 数据与备份 / 关于软件）的 Win11 深色玻璃卡片布局，内置实时玻璃材质预览台、统一青色轨道滑块、状态胶囊、定时任务状态筛选胶囊，并顺手修复了设置页内「背景不透明度」反向同步滑块缺失（Bug #8a）、吸附/延迟参数未即时落盘（Bug #8b）及恢复备份/重启前还原 Explorer 隐藏文件注册表（Bug #4 设置入口侧）。隔离测试包位于 `.testdata\ui-preview\GhostDesk-SettingsTest.exe`（未触碰本机 `bin\GhostDesk.exe`）。
-2. **`GhostDesk潜在Bug修复清单.md` 全部 9 项已源码核实**：9 项均真实存在（第 8 项与第 4 项设置入口侧已随 `SettingsWindow.cs` 修复；其余跨模块项 #1~#7、#9 待用户确认后按模块分工落盘修复）。
-3. **`v1.4.9` 线上待用户自行点更新验收**：`v1.4.9` 已发布（commit `6e8fd5a`，tag `v1.4.9`），本机 `bin\GhostDesk.exe` 仍保留原样未覆盖，等用户自行检查更新验收贴边窄条、收起标题与记事本编辑扩展名。
+1. **设置界面替换真实软件图标 + 修复潜在 Bug #9、#1、#2 已完成**：
+   - `src\SettingsWindow.cs`：窗口图标、左侧栏品牌区与「关于软件」页徽标已统一替换为软件真实高清图标（`GhostDesk.ico` 256×256 帧优先，安装版自动走 `IShellItemImageFactory` 提取 exe 内嵌高清图标），同时修正新建分区居中坐标不再重复叠加 `WorkArea.Left/Top`。
+   - `src\IconHelper.cs`（Bug #9）：`Diag` 默认关闭，仅在 `GHOSTDESK_DEBUG_ICON=1` 时写入，且单文件超过 512 KB 自动轮转为 `.old`。
+   - `src\ItemStorage.cs` + `src\RegionControl.cs`（Bug #1）：`CreateShortcutFor` 新增 `out bool createdNew` 区分新建与复用已有 `.lnk`，避免后续「删除（回收站）」或「放回源路径」误删用户原有快捷方式；桌面收纳项送入回收站前先清除 GhostDesk 添加的 `Hidden` 属性（若删除取消或异常则回滚隐藏属性），确保回收站还原后文件正常可见。
+   - `src\DesktopWindow.cs`（Bug #2）：`GetUsableRect()` 改为基于窗口内 `WorkArea` 局部坐标 `(0, 0, workspaceWidth, workspaceHeight)` 扣减四边 `SafeInset`，消除任务栏在顶部或左侧时的双重尺寸扣除。
+   - 全量回归测试 `34 passed, 0 failed` 及专项验证全部通过；`.testdata\ui-preview\GhostDesk-SettingsTest.exe` 与 `GhostDesk-FullTest.exe` 已同步更新（未触碰本机 `bin\GhostDesk.exe`）。
+2. **`GhostDesk潜在Bug修复清单.md` 剩余待修项**：#3（`ConfigStore.Save` 序列化锁）、#4（`Program.RestartApplication` 注册表还原兜底，设置入口侧已防护）、#5（启动即收起竖排标题 `MaxWidth` 48px 截断）、#6（模态弹窗期间 `SetInteraction` 防自动收起）、#7（托盘暂停菜单勾选状态同步），按用户安排晚点继续修复。
+3. **`v1.4.9` 线上待用户自行点更新验收**：本机 `bin\GhostDesk.exe` 保持未覆盖。
 
 ## 下次从哪继续
 
-- 上次停在哪：`src\SettingsWindow.cs` 7 分页新 UI 已编译通过并在 `.testdata\ui-preview\` 生成隔离沙盒测试版；`GhostDesk潜在Bug修复清单.md` 9 项已逐行核验完毕；`apply-multiagent.ps1` 按 `-Scan` → `-DryRun` → 真跑复核确认 `STATE.md` / `AGENTS.md` 已处于最新多 Agent 格式。
-- 下次先执行什么：①等用户体验 `.testdata\ui-preview\GhostDesk-SettingsTest.exe`（或双击同目录 `启动设置测试版.cmd`）反馈新设置页布局细节；②若用户确认修复 `GhostDesk潜在Bug修复清单.md` 剩余项（#1 回收站隐藏属性与复用 `.lnk`、#2 `GetUsableRect` 顶部/左侧任务栏双重扣减、#3 `ConfigStore.Save` 序列化锁、#4 `Program.RestartApplication` 注册表还原兜底、#5 竖排收起标题 `MaxWidth` 48px 截断、#6 模态弹窗期间 `SetInteraction` 防自动收起、#7 托盘暂停菜单勾选同步、#9 `icon-diag.log` 门控与限流），按模块登记占用后逐项修复并跑回归测试；③继续跟进 `v1.4.9` 升级验收。
+- 上次停在哪：设置页真实软件图标替换及 Bug #9、#1、#2（连同前序 #8）已修复并通过 34 项回归测试，测试包已更新在 `.testdata\ui-preview\`。
+- 下次先执行什么：①等用户体验更新后的测试版；②用户安排继续修剩余 Bug 时，按顺序处理 `GhostDesk潜在Bug修复清单.md` 中未勾选的 #3、#4（`Program.cs` 侧）、#5、#6、#7；③全部验收后统一升版本号发新版。
 - 不预期换哪条路：不引入 `.csproj` / MSBuild，继续用 `build.ps1` 里的 `csc.exe` 单条命令编译；不把 `src` 拆成多项目；不改成「搬动用户文件」的收纳方式（见「已知的坑」第一条）；**不替用户升级他本机的运行版本**（他习惯了点「检查更新」自己装）。
 
 ## 占用（同一块地只许一个 Agent 会话动，改完就删这一整行）
@@ -27,7 +32,7 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 
 | 会话 | 管什么 | 最后活动 | 备注 |
 |---|---|---|---|
-| ~~Antigravity / 项目分析与设置页重构（已收工）~~ | `src\SettingsWindow.cs`、`STATE.md` | 2026-12-05 23:53 | 全项目分析 + 9 项潜在 Bug 核验 + 7 分页设置界面重构 + 多 Agent 脚本三步复核 |
+| ~~Antigravity / 项目分析与设置页重构（已收工）~~ | `src\SettingsWindow.cs`、`ItemStorage.cs`、`RegionControl.cs`、`DesktopWindow.cs`、`IconHelper.cs`、`STATE.md` | 2026-12-06 00:17 | 更换设置页真实软件图标 + 修复 Bug #9、#1、#2 并通过 34 项回归测试 |
 | 分区贴边与发布（本会话） | `src\RegionControl.cs`、`DesktopWindow.cs`、`AppInfo.cs`、`README.md`、`STATE.md` | 2026-12-05 02:14 | 分区标题 + 贴边对齐 + 记事本编辑扩展名，发布 v1.4.9 |
 | 定时任务与 STATE（前一会话） | `src\ScheduledTask*.cs`、`AppConfig.cs`、`RegionControl.cs`（公共桌面拦截）、`STATE.md` | 2026-12-02 16:50 | 一次性日期改造 + 公共桌面拖放修复 + 发布 v1.4.7 / v1.4.8 |
 
@@ -35,7 +40,7 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 
 ## 待办
 
-- 等用户验收新设置界面测试版（`.testdata\ui-preview\GhostDesk-SettingsTest.exe`），并确认是否对 `GhostDesk潜在Bug修复清单.md` 剩余跨模块项（#1~#7、#9）执行代码修复与发版。
+- 待后续继续修复 `GhostDesk潜在Bug修复清单.md` 剩余 5 项（#3 `ConfigStore.Save` 序列化锁、#4 `Program.RestartApplication` 注册表还原兜底、#5 启动收起竖排标题 `MaxWidth` 截断、#6 模态弹窗期间 `SetInteraction` 防自动收起、#7 托盘暂停菜单勾选同步）。
 - 等用户点「检查更新」升到 1.4.9，验收：①贴右竖直分区收起时窄条是否紧贴右边、展开后是否还在右边；②收起的分区里标题是否显示；③`.bat` 等文本文件右键「在记事本中编辑」是否直接出现。
 - 用户升到 1.4.9 后，贴右分区的 `X` 会被自动纠正成「工作区右边 − 窄条宽度」，如果他觉得位置跟以前不一样，先问他要不要保留。
 - 旧的过期一次性任务（设置页里「抢刀 · 2026-11-01 11:55」那条）需要重新打开保存一次才会滚到新日期，保存后仍是「已暂停」，要手动点「启用」。
@@ -43,6 +48,8 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 ## 最近改动
 
 > 每条格式：〔时间〕Agent/会话 做了什么 → 结论落在 路径。历史条目按原样保留，不追溯。
+
+- 〔2026-12-06 00:17〕Antigravity/项目分析与设置页重构 将设置界面侧栏品牌区、关于页徽标及窗口图标统一更换为高清 `GhostDesk.ico` 真实软件图标（支持 `IconBitmapDecoder` 256×256 帧与安装版 `IShellItemImageFactory` 提取）；修复潜在 Bug #9（`IconHelper.Diag` 增加 `GHOSTDESK_DEBUG_ICON=1` 开关与 512 KB 自动轮转 `.old`）、#1（`ItemStorage.CreateShortcutFor` 新增 `createdNew` 避免复用用户已有 `.lnk` 时误记 `OriginalPath` 导致误删，`DeleteToRecycleBin_Click` 对桌面项送回收站前先清除 `Hidden` 属性且异常回滚）、#2（`DesktopWindow.GetUsableRect` 改为基于窗口内 `WorkArea` 局部坐标扣减安全边距，消除顶部/左侧任务栏双重扣减）；隔离运行 `StorageLifecycleTests`（34 passed, 0 failed）与专项测试全通过，同步更新 `.testdata\ui-preview\` 测试包 → 结论落在 `src\SettingsWindow.cs`、`src\IconHelper.cs`、`src\ItemStorage.cs`、`src\RegionControl.cs`、`src\DesktopWindow.cs`、`STATE.md`。
 
 - 〔2026-12-05 23:53〕Antigravity/项目分析与设置页重构 完成全项目架构梳理、`GhostDesk潜在Bug修复清单.md` 全部 9 项源码级核验（9 项均属实，补充 #1 重命名文案偏差与 #2 底部未越界仅顶/左双扣任务栏及多屏负坐标边界）；重设计并重写 `src\SettingsWindow.cs` 为 7 分页玻璃卡片布局（新增「外观与贴边」独立页、实时玻璃材质预览台、矢量图标侧栏与数量徽章、定时任务状态筛选胶囊、单分区独立材质直达按钮、配置/备份目录直达），修复 #8（材质不透明度滑块回同步、吸附/延迟/间隔即时落盘、全部 8 条贴边与材质滑块补齐深色轨道样式）及 #4 设置入口侧（恢复备份与重启前还原 Explorer 隐藏文件注册表）；隔离编译 `.testdata\ui-preview\GhostDesk-SettingsTest.exe`（未触碰 `bin\GhostDesk.exe`）；按 `reverse-project` 规范依次执行 `apply-multiagent.ps1` 的 `-Scan`、`-DryRun`、真跑与三项校验（确认 `STATE.md`/`AGENTS.md` 已是新格式，0 条历史被改写；本会话备份为 `STATE.md.bak-antigravity-20261205-231842`、`src\SettingsWindow.cs.bak-antigravity-20261205-231842`） → 结论落在 `src\SettingsWindow.cs`、`STATE.md`。
 

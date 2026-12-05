@@ -369,20 +369,43 @@ namespace GhostDesk
         }
 
         private static readonly object DiagLock = new object();
+        private const long MaxDiagLogBytes = 512 * 1024;
 
+        /// <summary>
+        /// 图标提取诊断日志：默认关闭，仅当环境变量 GHOSTDESK_DEBUG_ICON=1 时写入，
+        /// 且单文件超过 512 KB 时自动轮转为 .old，防止日志无限膨胀。
+        /// </summary>
         private static void Diag(string message)
         {
+            if (!string.Equals(
+                    Environment.GetEnvironmentVariable("GHOSTDESK_DEBUG_ICON"),
+                    "1",
+                    StringComparison.Ordinal))
+            {
+                return;
+            }
+
             try
             {
                 string path = Path.Combine(
                     AppDomain.CurrentDomain.BaseDirectory,
                     "icon-diag.log");
+                string line = DateTime.Now.ToString("HH:mm:ss.fff") + " " + message + "\r\n";
+                System.Text.Encoding utf8 = new System.Text.UTF8Encoding(false);
                 lock (DiagLock)
                 {
-                    File.AppendAllText(
-                        path,
-                        DateTime.Now.ToString("HH:mm:ss.fff") + " " + message + "\r\n",
-                        new System.Text.UTF8Encoding(false));
+                    if (File.Exists(path))
+                    {
+                        FileInfo info = new FileInfo(path);
+                        if (info.Length > MaxDiagLogBytes)
+                        {
+                            File.Copy(path, path + ".old", true);
+                            File.WriteAllText(path, line, utf8);
+                            return;
+                        }
+                    }
+
+                    File.AppendAllText(path, line, utf8);
                 }
             }
             catch

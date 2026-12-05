@@ -1198,46 +1198,35 @@ namespace GhostDesk
         }
 
         /// <summary>
-        /// 可放置分区的区域：整屏减去任务栏等系统占位，再减去用户设置的安全边距。
-        /// 这样贴边后的分区不会盖住任务栏或顶部的桌面挂件（如 Rainmeter 时钟条）。
+        /// 可放置分区的区域：DesktopWindow 窗口自身已定位在 SystemParameters.WorkArea，
+        /// 内部 Canvas 原点 (0, 0) 即工作区左上角（已避开上/下/左/右任务栏），
+        /// 因此这里直接以工作区宽高为基准扣减用户设置的四边安全边距，避免顶部或左侧任务栏被重复扣除。
         /// </summary>
         private Rect GetUsableRect()
         {
-            double screenWidth = GetWorkspaceWidth();
-            double screenHeight = GetWorkspaceHeight();
+            return CalculateUsableRect(GetWorkspaceWidth(), GetWorkspaceHeight(), _config);
+        }
+
+        internal static Rect CalculateUsableRect(
+            double workspaceWidth,
+            double workspaceHeight,
+            AppConfig config)
+        {
             double left = 0.0;
             double top = 0.0;
             double right = 0.0;
             double bottom = 0.0;
 
-            try
+            if (config != null)
             {
-                Rect work = SystemParameters.WorkArea;
-                double originX = Math.Max(0.0, SystemParameters.VirtualScreenLeft);
-                double originY = Math.Max(0.0, SystemParameters.VirtualScreenTop);
-                left = Math.Max(0.0, work.Left - originX);
-                top = Math.Max(0.0, work.Top - originY);
-                right = Math.Max(0.0, screenWidth - (work.Right - originX));
-                bottom = Math.Max(0.0, screenHeight - (work.Bottom - originY));
-            }
-            catch
-            {
-                left = 0.0;
-                top = 0.0;
-                right = 0.0;
-                bottom = 0.0;
+                left += config.GetSafeInset(RegionConfig.DockLeft);
+                top += config.GetSafeInset(RegionConfig.DockTop);
+                right += config.GetSafeInset(RegionConfig.DockRight);
+                bottom += config.GetSafeInset(RegionConfig.DockBottom);
             }
 
-            if (_config != null)
-            {
-                left += _config.GetSafeInset(RegionConfig.DockLeft);
-                top += _config.GetSafeInset(RegionConfig.DockTop);
-                right += _config.GetSafeInset(RegionConfig.DockRight);
-                bottom += _config.GetSafeInset(RegionConfig.DockBottom);
-            }
-
-            double width = Math.Max(80.0, screenWidth - left - right);
-            double height = Math.Max(80.0, screenHeight - top - bottom);
+            double width = Math.Max(80.0, workspaceWidth - left - right);
+            double height = Math.Max(80.0, workspaceHeight - top - bottom);
             return new Rect(left, top, width, height);
         }
 
