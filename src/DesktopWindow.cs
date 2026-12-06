@@ -60,6 +60,7 @@ namespace GhostDesk
             new Dictionary<uint, ProcessNameCacheEntry>();
         public event Action ConfigChanged;
         public event Action<string> LaunchRequested;
+        public event Action<bool> PausedChanged;
 
         private sealed class ProcessNameCacheEntry
         {
@@ -81,6 +82,16 @@ namespace GhostDesk
                 _paused = value;
                 _pendingHideAtUtc.Clear();
                 SetAllRegionsHidden(_paused ? false : true, _config.FadeSeconds);
+                NotifyPausedChanged();
+            }
+        }
+
+        private void NotifyPausedChanged()
+        {
+            Action<bool> handler = PausedChanged;
+            if (handler != null)
+            {
+                handler(_paused);
             }
         }
 
@@ -2039,6 +2050,7 @@ namespace GhostDesk
             }
 
             _paused = false;
+            NotifyPausedChanged();
             _pendingHideAtUtc.Clear();
             foreach (RegionControl region in _regions)
             {

@@ -377,6 +377,7 @@ namespace GhostDesk
     public static class ConfigStore
     {
         private static readonly string DataDirectory = ResolveDataDirectory();
+        private static readonly object SaveLock = new object();
         private static readonly object AtomicWriteLock = new object();
 
         public static bool IsFirstRun { get; private set; }
@@ -554,160 +555,167 @@ namespace GhostDesk
             LastSaveError = null;
             try
             {
-                Normalize(config);
-                string dir = Path.GetDirectoryName(ConfigPath);
-                if (!Directory.Exists(dir))
+                lock (SaveLock)
                 {
-                    Directory.CreateDirectory(dir);
-                }
-
-                StringBuilder sb = new StringBuilder();
-                sb.AppendLine("{");
-                sb.AppendLine("  \"IdleSeconds\": " + Inv(config.IdleSeconds) + ",");
-                sb.AppendLine("  \"FadeSeconds\": " + Inv(config.FadeSeconds) + ",");
-                sb.AppendLine("  \"LaunchIntervalMs\": " + config.LaunchIntervalMs.ToString(CultureInfo.InvariantCulture) + ",");
-                sb.AppendLine("  \"ScheduledTasks\": [");
-                for (int i = 0; i < config.ScheduledTasks.Count; i++)
-                {
-                    ScheduledTaskConfig task = config.ScheduledTasks[i];
-                    sb.AppendLine("    {");
-                    sb.AppendLine("      \"Id\": \"" + Escape(task.Id) + "\",");
-                    sb.AppendLine("      \"Name\": \"" + Escape(task.Name) + "\",");
-                    sb.AppendLine("      \"TaskType\": \"" + Escape(task.TaskType) + "\",");
-                    sb.AppendLine("      \"Target\": \"" + Escape(task.Target) + "\",");
-                    sb.AppendLine("      \"ScheduleMode\": \"" + Escape(task.ScheduleMode) + "\",");
-                    sb.AppendLine("      \"Time\": \"" + Escape(task.Time) + "\",");
-                    sb.AppendLine("      \"OnceDate\": \"" + Escape(task.OnceDate) + "\",");
-                    sb.AppendLine("      \"DayOfWeek\": " + task.DayOfWeek.ToString(CultureInfo.InvariantCulture) + ",");
-                    sb.AppendLine("      \"IntervalMinutes\": " + task.IntervalMinutes.ToString(CultureInfo.InvariantCulture) + ",");
-                    sb.AppendLine("      \"CountdownSeconds\": " + task.CountdownSeconds.ToString(CultureInfo.InvariantCulture) + ",");
-                    sb.AppendLine("      \"Enabled\": " + (task.Enabled ? "true" : "false") + ",");
-                    sb.AppendLine("      \"CreatedUtc\": \"" + Escape(task.CreatedUtc) + "\",");
-                    sb.AppendLine("      \"FirstRunUtc\": \"" + Escape(task.FirstRunUtc) + "\",");
-                    sb.AppendLine("      \"LastRunUtc\": \"" + Escape(task.LastRunUtc) + "\"");
-                    if (i < config.ScheduledTasks.Count - 1)
+                    Normalize(config);
+                    string dir = Path.GetDirectoryName(ConfigPath);
+                    if (!Directory.Exists(dir))
                     {
-                        sb.AppendLine("    },");
+                        Directory.CreateDirectory(dir);
                     }
-                    else
-                    {
-                        sb.AppendLine("    }");
-                    }
-                }
-                sb.AppendLine("  ],");
-                sb.AppendLine("  \"AutoStart\": " + (config.AutoStart ? "true" : "false") + ",");
-                sb.AppendLine("  \"ShowHiddenFiles\": " + (config.ShowHiddenFiles ? "true" : "false") + ",");
-                sb.AppendLine("  \"ExplorerHiddenOriginal\": " + (config.ExplorerHiddenOriginal.HasValue
-                    ? config.ExplorerHiddenOriginal.Value.ToString(CultureInfo.InvariantCulture)
-                    : "null") + ",");
-                sb.AppendLine("  \"ConfigVersion\": " + (config.ConfigVersion.HasValue
-                    ? config.ConfigVersion.Value.ToString(CultureInfo.InvariantCulture)
-                    : "0") + ",");
-                sb.AppendLine("  \"PauseInFullscreen\": " + (config.PauseInFullscreen ? "true" : "false") + ",");
-                sb.AppendLine("  \"BackupIntervalHours\": " + Inv(config.BackupIntervalHours) + ",");
-                sb.AppendLine("  \"BackupMaxCount\": " + config.BackupMaxCount.ToString(CultureInfo.InvariantCulture) + ",");
-                sb.AppendLine("  \"CheckForUpdates\": " + (config.CheckForUpdates != false ? "true" : "false") + ",");
-                sb.AppendLine("  \"LastUpdateCheck\": \"" + Escape(config.LastUpdateCheck) + "\",");
-                sb.AppendLine("  \"SkippedVersion\": \"" + Escape(config.SkippedVersion) + "\",");
-                sb.AppendLine("  \"EnableSnap\": " + (config.EnableSnap == true ? "true" : "false") + ",");
-                sb.AppendLine("  \"EnableEdgeDock\": " + (config.EnableEdgeDock != false ? "true" : "false") + ",");
-                sb.AppendLine("  \"EnableGuides\": " + (config.EnableGuides != false ? "true" : "false") + ",");
-                sb.AppendLine("  \"MaterialPreset\": \"" + Escape(config.MaterialPreset) + "\",");
-                sb.AppendLine("  \"MaterialOpacity\": " + FormatInt(config.MaterialOpacity, AppConfig.DefaultMaterialOpacity) + ",");
-                sb.AppendLine("  \"MaterialTint\": " + FormatInt(config.MaterialTint, AppConfig.DefaultMaterialTint) + ",");
-                sb.AppendLine("  \"MaterialBorder\": " + FormatInt(config.MaterialBorder, AppConfig.DefaultMaterialBorder) + ",");
-                sb.AppendLine("  \"MaterialShadow\": " + FormatInt(config.MaterialShadow, AppConfig.DefaultMaterialShadow) + ",");
-                sb.AppendLine("  \"EdgeDockBand\": " + config.GetEdgeDockBand().ToString("0", CultureInfo.InvariantCulture) + ",");
-                sb.AppendLine("  \"SafeInsetTop\": " + FormatInset(config.SafeInsetTop) + ",");
-                sb.AppendLine("  \"SafeInsetBottom\": " + FormatInset(config.SafeInsetBottom) + ",");
-                sb.AppendLine("  \"SafeInsetLeft\": " + FormatInset(config.SafeInsetLeft) + ",");
-                sb.AppendLine("  \"SafeInsetRight\": " + FormatInset(config.SafeInsetRight) + ",");
-                sb.AppendLine("  \"EnableAutoReplace\": " + (config.EnableAutoReplace == true ? "true" : "false") + ",");
-                sb.AppendLine("  \"CollapseHoverTrigger\": \"" + Escape(config.CollapseHoverTrigger) + "\",");
-                sb.AppendLine("  \"Mode\": \"" + Escape(config.Mode) + "\",");
-                sb.AppendLine("  \"Regions\": [");
 
-                for (int i = 0; i < config.Regions.Count; i++)
-                {
-                    RegionConfig region = config.Regions[i];
-                    sb.AppendLine("    {");
-                    sb.AppendLine("      \"Id\": \"" + Escape(region.Id) + "\",");
-                    sb.AppendLine("      \"Name\": \"" + Escape(region.Name) + "\",");
-                    sb.AppendLine("      \"X\": " + Inv(region.X) + ",");
-                    sb.AppendLine("      \"Y\": " + Inv(region.Y) + ",");
-                    sb.AppendLine("      \"Width\": " + Inv(region.Width) + ",");
-                    sb.AppendLine("      \"Height\": " + Inv(region.Height) + ",");
-                    sb.AppendLine("      \"DockEdge\": \"" + Escape(region.DockEdge) + "\",");
-                    sb.AppendLine("      \"DockAnchor\": \"" + Escape(region.DockAnchor) + "\",");
-                    sb.AppendLine("      \"TitleSide\": \"" + Escape(region.TitleSide) + "\",");
-                    sb.AppendLine("      \"Collapsed\": " + (region.Collapsed ? "true" : "false") + ",");
-                    sb.AppendLine("      \"MaterialPreset\": \"" + Escape(region.MaterialPreset) + "\",");
-                    sb.AppendLine("      \"MaterialOpacity\": " + FormatNullableInt(region.MaterialOpacity) + ",");
-                    sb.AppendLine("      \"MaterialTint\": " + FormatNullableInt(region.MaterialTint) + ",");
-                    sb.AppendLine("      \"MaterialBorder\": " + FormatNullableInt(region.MaterialBorder) + ",");
-                    sb.AppendLine("      \"MaterialShadow\": " + FormatNullableInt(region.MaterialShadow) + ",");
-                    sb.AppendLine("      \"DockOrder\": " + region.DockOrder.ToString(CultureInfo.InvariantCulture) + ",");
-                    sb.AppendLine("      \"ShowExtensions\": \"" + Escape(region.ShowExtensions) + "\",");
-                    sb.AppendLine("      \"Items\": [");
-
-                    for (int j = 0; j < region.Items.Count; j++)
+                    StringBuilder sb = new StringBuilder();
+                    sb.AppendLine("{");
+                    sb.AppendLine("  \"IdleSeconds\": " + Inv(config.IdleSeconds) + ",");
+                    sb.AppendLine("  \"FadeSeconds\": " + Inv(config.FadeSeconds) + ",");
+                    sb.AppendLine("  \"LaunchIntervalMs\": " + config.LaunchIntervalMs.ToString(CultureInfo.InvariantCulture) + ",");
+                    sb.AppendLine("  \"ScheduledTasks\": [");
+                    ScheduledTaskConfig[] tasksSnapshot = config.ScheduledTasks.ToArray();
+                    for (int i = 0; i < tasksSnapshot.Length; i++)
                     {
-                        DesktopItem item = region.Items[j];
-                        sb.Append("        { \"Type\": \"" + Escape(item.Type) + "\", ");
-                        sb.Append("\"Path\": \"" + Escape(item.Path) + "\", ");
-                        sb.Append("\"OriginalPath\": \"" + Escape(item.OriginalPath) + "\", ");
-                        sb.Append("\"Name\": \"" + Escape(item.Name) + "\", ");
-                        sb.Append("\"Aliases\": \"" + Escape(item.Aliases) + "\", ");
-                        sb.Append("\"IconPath\": \"" + Escape(item.IconPath) + "\", ");
-                        sb.Append("\"ExternalReference\": " + (item.ExternalReference ? "true" : "false") + ", ");
-                        sb.Append("\"HiddenByGhostDesk\": " + (item.HiddenByGhostDesk ? "true" : "false") + ", ");
-                        sb.Append("\"HiddenBeforeGhostDesk\": " + FormatNullableBool(item.HiddenBeforeGhostDesk) + " }");
-                        if (j < region.Items.Count - 1)
+                        ScheduledTaskConfig task = tasksSnapshot[i];
+                        sb.AppendLine("    {");
+                        sb.AppendLine("      \"Id\": \"" + Escape(task.Id) + "\",");
+                        sb.AppendLine("      \"Name\": \"" + Escape(task.Name) + "\",");
+                        sb.AppendLine("      \"TaskType\": \"" + Escape(task.TaskType) + "\",");
+                        sb.AppendLine("      \"Target\": \"" + Escape(task.Target) + "\",");
+                        sb.AppendLine("      \"ScheduleMode\": \"" + Escape(task.ScheduleMode) + "\",");
+                        sb.AppendLine("      \"Time\": \"" + Escape(task.Time) + "\",");
+                        sb.AppendLine("      \"OnceDate\": \"" + Escape(task.OnceDate) + "\",");
+                        sb.AppendLine("      \"DayOfWeek\": " + task.DayOfWeek.ToString(CultureInfo.InvariantCulture) + ",");
+                        sb.AppendLine("      \"IntervalMinutes\": " + task.IntervalMinutes.ToString(CultureInfo.InvariantCulture) + ",");
+                        sb.AppendLine("      \"CountdownSeconds\": " + task.CountdownSeconds.ToString(CultureInfo.InvariantCulture) + ",");
+                        sb.AppendLine("      \"Enabled\": " + (task.Enabled ? "true" : "false") + ",");
+                        sb.AppendLine("      \"CreatedUtc\": \"" + Escape(task.CreatedUtc) + "\",");
+                        sb.AppendLine("      \"FirstRunUtc\": \"" + Escape(task.FirstRunUtc) + "\",");
+                        sb.AppendLine("      \"LastRunUtc\": \"" + Escape(task.LastRunUtc) + "\"");
+                        if (i < tasksSnapshot.Length - 1)
                         {
-                            sb.Append(",");
+                            sb.AppendLine("    },");
                         }
-                        sb.AppendLine();
-                    }
-
-                    sb.AppendLine("      ],");
-                    sb.AppendLine("      \"LaunchItems\": [");
-
-                    for (int j = 0; j < region.LaunchItems.Count; j++)
-                    {
-                        DesktopItem item = region.LaunchItems[j];
-                        sb.Append("        { \"Type\": \"" + Escape(item.Type) + "\", ");
-                        sb.Append("\"Path\": \"" + Escape(item.Path) + "\", ");
-                        sb.Append("\"OriginalPath\": \"" + Escape(item.OriginalPath) + "\", ");
-                        sb.Append("\"Name\": \"" + Escape(item.Name) + "\", ");
-                        sb.Append("\"Aliases\": \"" + Escape(item.Aliases) + "\", ");
-                        sb.Append("\"IconPath\": \"" + Escape(item.IconPath) + "\", ");
-                        sb.Append("\"ExternalReference\": " + (item.ExternalReference ? "true" : "false") + ", ");
-                        sb.Append("\"HiddenByGhostDesk\": " + (item.HiddenByGhostDesk ? "true" : "false") + ", ");
-                        sb.Append("\"HiddenBeforeGhostDesk\": " + FormatNullableBool(item.HiddenBeforeGhostDesk) + " }");
-                        if (j < region.LaunchItems.Count - 1)
+                        else
                         {
-                            sb.Append(",");
+                            sb.AppendLine("    }");
                         }
-                        sb.AppendLine();
                     }
+                    sb.AppendLine("  ],");
+                    sb.AppendLine("  \"AutoStart\": " + (config.AutoStart ? "true" : "false") + ",");
+                    sb.AppendLine("  \"ShowHiddenFiles\": " + (config.ShowHiddenFiles ? "true" : "false") + ",");
+                    sb.AppendLine("  \"ExplorerHiddenOriginal\": " + (config.ExplorerHiddenOriginal.HasValue
+                        ? config.ExplorerHiddenOriginal.Value.ToString(CultureInfo.InvariantCulture)
+                        : "null") + ",");
+                    sb.AppendLine("  \"ConfigVersion\": " + (config.ConfigVersion.HasValue
+                        ? config.ConfigVersion.Value.ToString(CultureInfo.InvariantCulture)
+                        : "0") + ",");
+                    sb.AppendLine("  \"PauseInFullscreen\": " + (config.PauseInFullscreen ? "true" : "false") + ",");
+                    sb.AppendLine("  \"BackupIntervalHours\": " + Inv(config.BackupIntervalHours) + ",");
+                    sb.AppendLine("  \"BackupMaxCount\": " + config.BackupMaxCount.ToString(CultureInfo.InvariantCulture) + ",");
+                    sb.AppendLine("  \"CheckForUpdates\": " + (config.CheckForUpdates != false ? "true" : "false") + ",");
+                    sb.AppendLine("  \"LastUpdateCheck\": \"" + Escape(config.LastUpdateCheck) + "\",");
+                    sb.AppendLine("  \"SkippedVersion\": \"" + Escape(config.SkippedVersion) + "\",");
+                    sb.AppendLine("  \"EnableSnap\": " + (config.EnableSnap == true ? "true" : "false") + ",");
+                    sb.AppendLine("  \"EnableEdgeDock\": " + (config.EnableEdgeDock != false ? "true" : "false") + ",");
+                    sb.AppendLine("  \"EnableGuides\": " + (config.EnableGuides != false ? "true" : "false") + ",");
+                    sb.AppendLine("  \"MaterialPreset\": \"" + Escape(config.MaterialPreset) + "\",");
+                    sb.AppendLine("  \"MaterialOpacity\": " + FormatInt(config.MaterialOpacity, AppConfig.DefaultMaterialOpacity) + ",");
+                    sb.AppendLine("  \"MaterialTint\": " + FormatInt(config.MaterialTint, AppConfig.DefaultMaterialTint) + ",");
+                    sb.AppendLine("  \"MaterialBorder\": " + FormatInt(config.MaterialBorder, AppConfig.DefaultMaterialBorder) + ",");
+                    sb.AppendLine("  \"MaterialShadow\": " + FormatInt(config.MaterialShadow, AppConfig.DefaultMaterialShadow) + ",");
+                    sb.AppendLine("  \"EdgeDockBand\": " + config.GetEdgeDockBand().ToString("0", CultureInfo.InvariantCulture) + ",");
+                    sb.AppendLine("  \"SafeInsetTop\": " + FormatInset(config.SafeInsetTop) + ",");
+                    sb.AppendLine("  \"SafeInsetBottom\": " + FormatInset(config.SafeInsetBottom) + ",");
+                    sb.AppendLine("  \"SafeInsetLeft\": " + FormatInset(config.SafeInsetLeft) + ",");
+                    sb.AppendLine("  \"SafeInsetRight\": " + FormatInset(config.SafeInsetRight) + ",");
+                    sb.AppendLine("  \"EnableAutoReplace\": " + (config.EnableAutoReplace == true ? "true" : "false") + ",");
+                    sb.AppendLine("  \"CollapseHoverTrigger\": \"" + Escape(config.CollapseHoverTrigger) + "\",");
+                    sb.AppendLine("  \"Mode\": \"" + Escape(config.Mode) + "\",");
+                    sb.AppendLine("  \"Regions\": [");
 
-                    sb.AppendLine("      ]");
-                    if (i < config.Regions.Count - 1)
+                    RegionConfig[] regionsSnapshot = config.Regions.ToArray();
+                    for (int i = 0; i < regionsSnapshot.Length; i++)
                     {
-                        sb.AppendLine("    },");
+                        RegionConfig region = regionsSnapshot[i];
+                        sb.AppendLine("    {");
+                        sb.AppendLine("      \"Id\": \"" + Escape(region.Id) + "\",");
+                        sb.AppendLine("      \"Name\": \"" + Escape(region.Name) + "\",");
+                        sb.AppendLine("      \"X\": " + Inv(region.X) + ",");
+                        sb.AppendLine("      \"Y\": " + Inv(region.Y) + ",");
+                        sb.AppendLine("      \"Width\": " + Inv(region.Width) + ",");
+                        sb.AppendLine("      \"Height\": " + Inv(region.Height) + ",");
+                        sb.AppendLine("      \"DockEdge\": \"" + Escape(region.DockEdge) + "\",");
+                        sb.AppendLine("      \"DockAnchor\": \"" + Escape(region.DockAnchor) + "\",");
+                        sb.AppendLine("      \"TitleSide\": \"" + Escape(region.TitleSide) + "\",");
+                        sb.AppendLine("      \"Collapsed\": " + (region.Collapsed ? "true" : "false") + ",");
+                        sb.AppendLine("      \"MaterialPreset\": \"" + Escape(region.MaterialPreset) + "\",");
+                        sb.AppendLine("      \"MaterialOpacity\": " + FormatNullableInt(region.MaterialOpacity) + ",");
+                        sb.AppendLine("      \"MaterialTint\": " + FormatNullableInt(region.MaterialTint) + ",");
+                        sb.AppendLine("      \"MaterialBorder\": " + FormatNullableInt(region.MaterialBorder) + ",");
+                        sb.AppendLine("      \"MaterialShadow\": " + FormatNullableInt(region.MaterialShadow) + ",");
+                        sb.AppendLine("      \"DockOrder\": " + region.DockOrder.ToString(CultureInfo.InvariantCulture) + ",");
+                        sb.AppendLine("      \"ShowExtensions\": \"" + Escape(region.ShowExtensions) + "\",");
+                        sb.AppendLine("      \"Items\": [");
+
+                        DesktopItem[] itemsSnapshot = region.Items.ToArray();
+                        for (int j = 0; j < itemsSnapshot.Length; j++)
+                        {
+                            DesktopItem item = itemsSnapshot[j];
+                            sb.Append("        { \"Type\": \"" + Escape(item.Type) + "\", ");
+                            sb.Append("\"Path\": \"" + Escape(item.Path) + "\", ");
+                            sb.Append("\"OriginalPath\": \"" + Escape(item.OriginalPath) + "\", ");
+                            sb.Append("\"Name\": \"" + Escape(item.Name) + "\", ");
+                            sb.Append("\"Aliases\": \"" + Escape(item.Aliases) + "\", ");
+                            sb.Append("\"IconPath\": \"" + Escape(item.IconPath) + "\", ");
+                            sb.Append("\"ExternalReference\": " + (item.ExternalReference ? "true" : "false") + ", ");
+                            sb.Append("\"HiddenByGhostDesk\": " + (item.HiddenByGhostDesk ? "true" : "false") + ", ");
+                            sb.Append("\"HiddenBeforeGhostDesk\": " + FormatNullableBool(item.HiddenBeforeGhostDesk) + " }");
+                            if (j < itemsSnapshot.Length - 1)
+                            {
+                                sb.Append(",");
+                            }
+                            sb.AppendLine();
+                        }
+
+                        sb.AppendLine("      ],");
+                        sb.AppendLine("      \"LaunchItems\": [");
+
+                        DesktopItem[] launchSnapshot = region.LaunchItems.ToArray();
+                        for (int j = 0; j < launchSnapshot.Length; j++)
+                        {
+                            DesktopItem item = launchSnapshot[j];
+                            sb.Append("        { \"Type\": \"" + Escape(item.Type) + "\", ");
+                            sb.Append("\"Path\": \"" + Escape(item.Path) + "\", ");
+                            sb.Append("\"OriginalPath\": \"" + Escape(item.OriginalPath) + "\", ");
+                            sb.Append("\"Name\": \"" + Escape(item.Name) + "\", ");
+                            sb.Append("\"Aliases\": \"" + Escape(item.Aliases) + "\", ");
+                            sb.Append("\"IconPath\": \"" + Escape(item.IconPath) + "\", ");
+                            sb.Append("\"ExternalReference\": " + (item.ExternalReference ? "true" : "false") + ", ");
+                            sb.Append("\"HiddenByGhostDesk\": " + (item.HiddenByGhostDesk ? "true" : "false") + ", ");
+                            sb.Append("\"HiddenBeforeGhostDesk\": " + FormatNullableBool(item.HiddenBeforeGhostDesk) + " }");
+                            if (j < launchSnapshot.Length - 1)
+                            {
+                                sb.Append(",");
+                            }
+                            sb.AppendLine();
+                        }
+
+                        sb.AppendLine("      ]");
+                        if (i < regionsSnapshot.Length - 1)
+                        {
+                            sb.AppendLine("    },");
+                        }
+                        else
+                        {
+                            sb.AppendLine("    }");
+                        }
                     }
-                    else
-                    {
-                        sb.AppendLine("    }");
-                    }
+                    sb.AppendLine("  ]");
+                    sb.AppendLine("}");
+
+                    string content = sb.ToString();
+                    CreateAutomaticBackup(config, content);
+                    AtomicWrite(ConfigPath, content);
+                    return true;
                 }
-                sb.AppendLine("  ]");
-                sb.AppendLine("}");
-
-                string content = sb.ToString();
-                CreateAutomaticBackup(config, content);
-                AtomicWrite(ConfigPath, content);
-                return true;
             }
             catch (Exception ex)
             {

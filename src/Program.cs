@@ -20,6 +20,7 @@ namespace GhostDesk
         private Icon _trayIcon;
         private Bitmap _trayBitmap;
         private ToolStripMenuItem _addRegionMenu;
+        private ToolStripMenuItem _pauseMenu;
         private ToolStripMenuItem _launchMenu;
         private string _pendingUpdateUrl;
         private bool _updateInProgress;
@@ -79,6 +80,7 @@ namespace GhostDesk
 
             CreateTray();
             _desktop.LaunchRequested += LaunchRegionById;
+            _desktop.PausedChanged += SyncPauseMenuChecked;
             UpdateTrayForMode();
             if (ConfigStore.IsFirstRun &&
                 System.Windows.Application.Current != null)
@@ -114,11 +116,11 @@ namespace GhostDesk
             _addRegionMenu.Click += AddRegion_Click;
             menu.Items.Add(_addRegionMenu);
 
-            ToolStripMenuItem pause = new ToolStripMenuItem("暂停自动隐藏");
-            pause.Checked = _desktop.Paused;
-            pause.CheckOnClick = false;
-            pause.Click += Pause_Click;
-            menu.Items.Add(pause);
+            _pauseMenu = new ToolStripMenuItem("暂停自动隐藏");
+            _pauseMenu.Checked = _desktop.Paused;
+            _pauseMenu.CheckOnClick = false;
+            _pauseMenu.Click += Pause_Click;
+            menu.Items.Add(_pauseMenu);
 
             _launchMenu = new ToolStripMenuItem("一键启动");
             menu.Items.Add(_launchMenu);
@@ -235,10 +237,14 @@ namespace GhostDesk
         private void Pause_Click(object sender, EventArgs e)
         {
             _desktop.Paused = !_desktop.Paused;
-            ToolStripMenuItem item = sender as ToolStripMenuItem;
-            if (item != null)
+            SyncPauseMenuChecked(_desktop.Paused);
+        }
+
+        private void SyncPauseMenuChecked(bool paused)
+        {
+            if (_pauseMenu != null)
             {
-                item.Checked = _desktop.Paused;
+                _pauseMenu.Checked = paused;
             }
         }
 
@@ -410,7 +416,17 @@ namespace GhostDesk
 
                 try
                 {
-                    SaveConfig();
+                    if (System.Windows.Application.Current != null &&
+                        System.Windows.Application.Current.Dispatcher != null)
+                    {
+                        System.Windows.Application.Current.Dispatcher.Invoke(
+                            new Action(SaveConfig));
+                    }
+                    else
+                    {
+                        SaveConfig();
+                    }
+
                     Updater.Launch(zipPath, Process.GetCurrentProcess().Id);
                 }
                 catch (Exception ex)
@@ -504,6 +520,21 @@ namespace GhostDesk
         private void RestartApplication()
         {
             Program.RestartRequested = true;
+            // 重启或恢复备份前还原资源管理器「显示隐藏文件」注册表原值：
+            // 若重启后加载的配置仍开启 ShowHiddenFiles，启动时会自动重新打开；
+            // 若恢复到关闭该开关的旧备份，则不会让桌面系统隐藏文件持续外露。
+            if (_config != null && _config.ShowHiddenFiles)
+            {
+                int original = 2;
+                if (_config.ExplorerHiddenOriginal.HasValue &&
+                    _config.ExplorerHiddenOriginal.Value != 0)
+                {
+                    original = _config.ExplorerHiddenOriginal.Value;
+                }
+
+                StorageSafety.SetExplorerHidden(original);
+            }
+
             DisposeScheduledTasks();
 
             if (_tray != null)

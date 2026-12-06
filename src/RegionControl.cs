@@ -55,6 +55,7 @@ namespace GhostDesk
         private Thumb _resizeGrip;
         private bool _moving;
         private bool _interactionActive;
+        private int _modalDialogDepth;
         private bool _hoverActive;
         private Point _moveStart;
         private Point _regionStart;
@@ -878,6 +879,7 @@ namespace GhostDesk
             MouseLeave += Region_MouseLeave;
             ContextMenuOpening += Region_ContextMenuOpening;
             ContextMenuClosing += Region_ContextMenuClosing;
+            SizeChanged += delegate { UpdateCollapsedTitleMaxWidth(); };
         }
 
         private void Region_ContextMenuOpening(object sender, ContextMenuEventArgs e)
@@ -894,6 +896,8 @@ namespace GhostDesk
                 {
                     if (_autoExpanded &&
                         !_pinnedExpanded &&
+                        !_interactionActive &&
+                        _modalDialogDepth == 0 &&
                         !IsCursorInsideRegion() &&
                         !HasOpenContextMenu)
                     {
@@ -981,7 +985,17 @@ namespace GhostDesk
             dialog.Filter = "所有文件 (*.*)|*.*";
             dialog.Multiselect = true;
             Window owner = Window.GetWindow(this);
-            bool? result = owner == null ? dialog.ShowDialog() : dialog.ShowDialog(owner);
+            bool? result;
+            BeginModalDialog();
+            try
+            {
+                result = owner == null ? dialog.ShowDialog() : dialog.ShowDialog(owner);
+            }
+            finally
+            {
+                EndModalDialog();
+            }
+
             if (result == true)
             {
                 foreach (string file in dialog.FileNames)
@@ -993,7 +1007,17 @@ namespace GhostDesk
 
         private void AddFolder_Click(object sender, RoutedEventArgs e)
         {
-            string selected = PickFolder(Window.GetWindow(this), "选择要加入分区的文件夹");
+            string selected;
+            BeginModalDialog();
+            try
+            {
+                selected = PickFolder(Window.GetWindow(this), "选择要加入分区的文件夹");
+            }
+            finally
+            {
+                EndModalDialog();
+            }
+
             if (!string.IsNullOrEmpty(selected))
             {
                 AddPath(selected);
@@ -1031,7 +1055,17 @@ namespace GhostDesk
                 picker.Owner = owner;
             }
 
-            bool? accepted = picker.ShowDialog();
+            bool? accepted;
+            BeginModalDialog();
+            try
+            {
+                accepted = picker.ShowDialog();
+            }
+            finally
+            {
+                EndModalDialog();
+            }
+
             if (accepted != true)
             {
                 return;
@@ -1047,7 +1081,15 @@ namespace GhostDesk
         {
             if (_materialEditor != null)
             {
-                _materialEditor(_model);
+                BeginModalDialog();
+                try
+                {
+                    _materialEditor(_model);
+                }
+                finally
+                {
+                    EndModalDialog();
+                }
             }
         }
         private void AddDockAnchorOption(MenuItem parent, string header, string anchor)
@@ -1710,9 +1752,7 @@ namespace GhostDesk
             _titleText.Visibility = _renameBox == null
                 ? Visibility.Visible
                 : Visibility.Collapsed;
-            _titleText.MaxWidth = verticalCollapsed
-                ? Math.Max(48.0, ActualHeight - Padding.Top - Padding.Bottom - 44.0)
-                : 260.0;
+            UpdateCollapsedTitleMaxWidth();
             _launchButton.Visibility = !verticalCollapsed && _model.HasValidLaunchItems()
                 ? Visibility.Visible
                 : Visibility.Collapsed;
@@ -1788,6 +1828,30 @@ namespace GhostDesk
                     _collapseGlyph.Text = "▸";
                 }
             }
+        }
+
+        /// <summary>
+        /// 更新收起后竖排标题的 MaxWidth：构造阶段 ActualHeight 为 0 时回退使用 Height/_expandedHeight，
+        /// 并在 SizeChanged 时再次同步，避免启动时竖排长标题被锁死在 48px 截断。
+        /// </summary>
+        private void UpdateCollapsedTitleMaxWidth()
+        {
+            if (_titleText == null)
+            {
+                return;
+            }
+
+            bool verticalCollapsed = _collapsed && IsVerticalDock();
+            if (!verticalCollapsed)
+            {
+                _titleText.MaxWidth = 260.0;
+                return;
+            }
+
+            double hostHeight = ActualHeight > 1.0
+                ? ActualHeight
+                : (!double.IsNaN(Height) && Height > 1.0 ? Height : _expandedHeight);
+            _titleText.MaxWidth = Math.Max(48.0, hostHeight - Padding.Top - Padding.Bottom - 44.0);
         }
 
         private void ConfigureDockStructure(
@@ -1950,9 +2014,10 @@ namespace GhostDesk
                 return;
             }
 
-            // 抽屉/菜单/拖动期间只是暂停判断，不停止轮询
+            // 抽屉/菜单/拖动/弹窗期间只是暂停判断，不停止轮询
             if (_pinnedExpanded ||
                 _interactionActive ||
+                _modalDialogDepth > 0 ||
                 HasOpenContextMenu ||
                 _moving ||
                 _resizeGrip.IsDragging)
@@ -3420,8 +3485,35 @@ namespace GhostDesk
             }
         }
 
+        internal void BeginModalDialog()
+        {
+            _modalDialogDepth++;
+            SetInteraction(true);
+        }
+
+        internal void EndModalDialog()
+        {
+            if (_modalDialogDepth > 0)
+            {
+                _modalDialogDepth--;
+            }
+
+            if (_modalDialogDepth == 0 &&
+                !HasOpenContextMenu &&
+                _renameBox == null &&
+                !_internalDragActive)
+            {
+                SetInteraction(false);
+            }
+        }
+
         private void SetInteraction(bool active)
         {
+            if (!active && _modalDialogDepth > 0)
+            {
+                return;
+            }
+
             if (_interactionActive == active)
             {
                 return;
@@ -4311,7 +4403,24 @@ namespace GhostDesk
                 dialog.WindowStartupLocation = WindowStartupLocation.CenterOwner;
             }
 
-            bool? dialogResult = dialog.ShowDialog();
+            RegionControl ownerRegion = FindAncestor<RegionControl>();
+            bool? dialogResult;
+            if (ownerRegion != null)
+            {
+                ownerRegion.BeginModalDialog();
+            }
+            try
+            {
+                dialogResult = dialog.ShowDialog();
+            }
+            finally
+            {
+                if (ownerRegion != null)
+                {
+                    ownerRegion.EndModalDialog();
+                }
+            }
+
             if (dialogResult != true)
             {
                 return;
@@ -4451,7 +4560,25 @@ namespace GhostDesk
                 dialog.WindowStartupLocation = WindowStartupLocation.CenterOwner;
             }
 
-            if (dialog.ShowDialog() != true)
+            RegionControl ownerRegion = FindAncestor<RegionControl>();
+            bool? dialogResult;
+            if (ownerRegion != null)
+            {
+                ownerRegion.BeginModalDialog();
+            }
+            try
+            {
+                dialogResult = dialog.ShowDialog();
+            }
+            finally
+            {
+                if (ownerRegion != null)
+                {
+                    ownerRegion.EndModalDialog();
+                }
+            }
+
+            if (dialogResult != true)
             {
                 return;
             }
