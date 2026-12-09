@@ -1,17 +1,17 @@
 # STATE —— 唯一事实源
 
-最后更新：2026-12-09 15:10 by Antigravity/分区图标拖动换位优化
+最后更新：2026-12-09 20:44 by Antigravity/图标去黑边与发布v1.5.1
 
 > 规矩：动任何文件之前先读这份；要走的时候把这份补上。多个 Agent、多个会话同时开的时候，靠下面的「占用」和「会话登记」两张表不打架。
 
 ## 现在在做什么
 
-`v1.5.0` 正式版已发布，等用户自己点「检查更新」（遵循硬约束：**未覆盖本机 `bin\GhostDesk.exe`**）。本版包含：①全新重构的 7 分页玻璃卡片式设置中心（高清软件图标 + 实时玻璃材质壁纸预览台 + 定时任务状态筛选 + 单分区独立材质直达 + 目录快捷打开）；②完整修复 `GhostDesk潜在Bug修复清单.md` 全部 9 项（#1 回收站清隐藏属性与复用 `.lnk` 防误删、#2 顶/左任务栏工作区双重扣减、#3 `ConfigStore.Save` 序列化加锁与更新线程回切 UI 落盘、#4 重启/恢复备份前还原资源管理器隐藏文件注册表、#5 启动即收起竖排标题 `MaxWidth` 48px 截断、#6 模态弹窗期间 `BeginModalDialog` 锁定防自动收起、#7 托盘暂停菜单勾选状态同步、#8 设置页滑块回同步与即时落盘、#9 `icon-diag.log` 调试开关与 512 KB 轮转）。commit `547e832 Release GhostDesk v1.5.0`，tag `v1.5.0`，Release 上 `GhostDesk-Setup-1.5.0.exe`（2596436 B）与 `GhostDesk-v1.5.0-win-x64.zip`（446100 B）均已上传。
+`v1.5.1` 正式版已发布，等用户自己点「检查更新」（遵循硬约束：**未覆盖本机 `bin\GhostDesk.exe`**）。本版在 `v1.5.0` 基础上包含：①分区内图标拖动换位全面优化（`5ff77b8`：固定格位坐标 `_dragSlotRects`、幽灵图标中心命中行分组 `FindDragSlotIndex`、8px 滞回防抖、未满末行右下留白归尾、目标槽虚线玻璃占位框、松手 150ms 平滑落位、12px 边缘防误触拖出容差与上下边缘自动滚动）；②修复 `assets\GhostDesk-square-preview.png` 上下 7px 纯黑边（922×922 裁切至 906×906 并重绘 185px 圆角抗锯齿 Alpha 遮罩），并以 `TileFlipXY` 重制 `assets\GhostDesk.ico` 全部 7 档分辨率帧（16..256），消除桌面图标顶部/底部黑边。commit `b992b95 Release GhostDesk v1.5.1`，tag `v1.5.1`，Release 上 `GhostDesk-Setup-1.5.1.exe`（2647992 B）与 `GhostDesk-v1.5.1-win-x64.zip`（464385 B）均已上传。
 
 ## 下次从哪继续
 
-- 上次停在哪：`v1.5.0` 已发布（tag `v1.5.0`，commit `547e832`），`GhostDesk潜在Bug修复清单.md` 全部 9 项已闭环并通过 34 项回归测试 + 专项测试；本机 `bin\GhostDesk.exe` 保持原样未覆盖，等用户自行点「检查更新」升级验收。
-- 下次先执行什么：等用户通过「检查更新」升到 `v1.5.0` 后验收：①新 7 分页设置中心与实时玻璃材质预览交互体验；②`v1.4.9`~`v1.5.0` 贴边窄条、竖排收起长标题、弹窗防自动收起、双击托盘同步勾选状态以及 `.bat` 等文本文件记事本编辑。
+- 上次停在哪：`v1.5.1` 已发布（tag `v1.5.1`，commit `b992b95`），本机 `bin\GhostDesk.exe` 保持原样未覆盖，等用户自行点「检查更新」升级验收。
+- 下次先执行什么：等用户通过「检查更新」升到 `v1.5.1` 后验收：①分区内图标拖动换位真实桌面手感；②桌面与设置页软件图标顶部/底部无黑边效果（如 Windows 桌面仍显示旧缓存缩略图需重启资源管理器刷新图标缓存）。
 - 不预期换哪条路：不引入 `.csproj` / MSBuild，继续用 `build.ps1` 里的 `csc.exe` 单条命令编译；不把 `src` 拆成多项目；不改成「搬动用户文件」的收纳方式（见「已知的坑」第一条）；**不替用户升级他本机的运行版本**（他习惯了点「检查更新」自己装）。
 
 ## 占用（同一块地只许一个 Agent 会话动，改完就删这一整行）
@@ -25,6 +25,7 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 
 | 会话 | 管什么 | 最后活动 | 备注 |
 |---|---|---|---|
+| ~~Antigravity / 图标去黑边与发布v1.5.1（已收工）~~ | `assets\GhostDesk*`、`src\AppInfo.cs`、`README.md`、`STATE.md` | 2026-12-09 20:44 | 去除图标黑边并打包发布 v1.5.1 正式版 |
 | ~~Antigravity / 分区图标拖动换位优化（已收工）~~ | `src\RegionControl.cs`、`STATE.md` | 2026-12-09 15:10 | 修复分区内图标拖动换位命中、占位提示、防抖动与落位动画（34+14 项测试通过） |
 | ~~Antigravity / 修复剩余Bug与发布v1.5.0（已收工）~~ | `src\AppConfig.cs`、`Program.cs`、`RegionControl.cs`、`DesktopWindow.cs`、`AppInfo.cs`、`README.md`、`STATE.md` | 2026-12-06 12:36 | 修复 Bug #3/#4/#5/#6/#7，打包发布 v1.5.0 正式版 |
 | ~~Antigravity / 项目分析与设置页重构（已收工）~~ | `src\SettingsWindow.cs`、`ItemStorage.cs`、`RegionControl.cs`、`DesktopWindow.cs`、`IconHelper.cs`、`STATE.md` | 2026-12-06 00:17 | 更换设置页真实软件图标 + 修复 Bug #9、#1、#2 并通过 34 项回归测试 |
@@ -42,6 +43,8 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 ## 最近改动
 
 > 每条格式：〔时间〕Agent/会话 做了什么 → 结论落在 路径。历史条目按原样保留，不追溯。
+
+- 〔2026-12-09 20:44〕Antigravity/图标去黑边与发布v1.5.1 排查并修复 `assets\GhostDesk-square-preview.png`（922×922）上下各 7px 纯黑边（`y=0..6` 与 `y=915..921`），裁切至 906×906 并重绘 185px 圆角抗锯齿 Alpha 遮罩（`outerDarkPixels=0`），以 `TileFlipXY` 高质量双三次采样重建 `assets\GhostDesk.ico` 全部 7 档分辨率帧（16..256）；版本 1.5.0→1.5.1、`README.md` 两条下载链接同步；在 `%TEMP%` 隔离副本构建 `GhostDesk-Setup-1.5.1.exe`(2647992 B) 与 `GhostDesk-v1.5.1-win-x64.zip`(464385 B)（未触碰 `bin\GhostDesk.exe`），34 项回归测试全通过；commit `b992b95`、tag `v1.5.1` 推送并发布 GitHub Release → 结论落在 `assets\GhostDesk-square-preview.png`、`assets\GhostDesk.ico`、`src\AppInfo.cs`、`README.md`、`STATE.md`。
 
 - 〔2026-12-09 15:10〕Antigravity/分区图标拖动换位优化 修复分区内图标拖动换位卡顿/跳格/抖动/闪烁问题：拖动开始时固定采样 `_dragSlotRects` 真实布局坐标，改用幽灵图标中心（`GetInternalDragHitPoint`）命中行分组网格 `FindDragSlotIndex`（含 8px 滞回防抖、未满末行右下留白归位到末槽），彻底消除 `nearestIndex + 1` 正向跳格与动画坐标污染；源位改用虚线玻璃占位框（`SetDragPlaceholderState`）并随目标槽平滑滑动；松手时在 `FinishInternalDragSession(false)` + `CommitVisualOrder(previewOrder)` 后对落位图标及邻位补全 `150ms` 平滑归位动画；新增 12px 边缘防误触拖出容差、`TryAutoScrollDuringDrag` 边缘自动滚动，并修复 `Region_Drop` 同区拖放调无参 `CommitVisualOrder()` 的遗漏；隔离编译通过，34 项回归测试 + 14 项拖动命中专项测试全通过（未触碰 `bin\GhostDesk.exe`） → 结论落在 `src\RegionControl.cs`、`STATE.md`。
 
