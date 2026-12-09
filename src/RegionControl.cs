@@ -115,6 +115,12 @@ namespace GhostDesk
         private bool _reorderFrameQueued;
         private TimeSpan? _lastReorderRenderingTime;
         private List<DesktopItemControl> _dragPreviewOrder;
+        private List<Rect> _dragSlotRects;
+        private const double InternalDragExitMargin = 12.0;
+        private const double ReorderHysteresis = 8.0;
+        private const double ReorderSlideDurationMs = 175.0;
+        private const double DropSettleDurationMs = 150.0;
+        private const double PlaceholderGlideDurationMs = 95.0;
         private readonly Dictionary<DesktopItemControl, Point> _itemTargetOffsets =
             new Dictionary<DesktopItemControl, Point>();
         private readonly Dictionary<DesktopItemControl, IconOffsetMotion> _itemOffsetMotions =
@@ -126,11 +132,13 @@ namespace GhostDesk
             public Point Start;
             public Point Target;
             public long Started;
+            public double DurationMs;
             public bool Active;
 
             public IconOffsetMotion(TranslateTransform transform)
             {
                 Transform = transform;
+                DurationMs = ReorderSlideDurationMs;
             }
         }
 
@@ -2213,8 +2221,8 @@ namespace GhostDesk
                 payload.Dropped = true;
                 if (payload.Source == this)
                 {
-                    PreviewReorder(e.GetPosition(_itemsHost), payload.Control);
-                    CommitVisualOrder();
+                    PreviewReorder(GetInternalDragHitPoint(GetCursorScreenPoint()), payload.Control);
+                    CommitVisualOrder(_dragPreviewOrder);
                 }
                 else if (payload.Source != null)
                 {
@@ -2285,6 +2293,11 @@ namespace GhostDesk
 
             AdvanceIconMotions();
 
+            if (_internalDragActive && !_oleTransferRunning)
+            {
+                TryAutoScrollDuringDrag();
+            }
+
             if (_internalDragActive && _pendingReorder.HasValue)
             {
                 Point point = _pendingReorder.Value;
@@ -2295,6 +2308,66 @@ namespace GhostDesk
             if (!_internalDragActive && !HasActiveIconMotions())
             {
                 CancelReorderFrame();
+            }
+        }
+
+        private void TryAutoScrollDuringDrag()
+        {
+            if (_itemsScroll == null || _itemsScroll.ScrollableHeight <= 0.5)
+            {
+                return;
+            }
+
+            Point cursor = GetCursorScreenPoint();
+            Point scrollPoint;
+            try
+            {
+                scrollPoint = _itemsScroll.PointFromScreen(cursor);
+            }
+            catch
+            {
+                return;
+            }
+
+            double viewportWidth = _itemsScroll.ViewportWidth;
+            double viewportHeight = _itemsScroll.ViewportHeight;
+            if (viewportWidth <= 0 || viewportHeight <= 0)
+            {
+                return;
+            }
+
+            if (scrollPoint.X < -InternalDragExitMargin ||
+                scrollPoint.X > viewportWidth + InternalDragExitMargin)
+            {
+                return;
+            }
+
+            const double edgeZone = 28.0;
+            double delta = 0.0;
+            if (scrollPoint.Y >= -InternalDragExitMargin && scrollPoint.Y < edgeZone)
+            {
+                double ratio = Math.Min(1.0, (edgeZone - scrollPoint.Y) / (edgeZone + InternalDragExitMargin));
+                delta = -(2.0 + 5.5 * ratio);
+            }
+            else if (scrollPoint.Y > viewportHeight - edgeZone &&
+                scrollPoint.Y <= viewportHeight + InternalDragExitMargin)
+            {
+                double ratio = Math.Min(1.0,
+                    (scrollPoint.Y - (viewportHeight - edgeZone)) / (edgeZone + InternalDragExitMargin));
+                delta = 2.0 + 5.5 * ratio;
+            }
+
+            if (Math.Abs(delta) < 0.1)
+            {
+                return;
+            }
+
+            double nextOffset = Math.Max(0.0,
+                Math.Min(_itemsScroll.ScrollableHeight, _itemsScroll.VerticalOffset + delta));
+            if (Math.Abs(nextOffset - _itemsScroll.VerticalOffset) >= 0.2)
+            {
+                _itemsScroll.ScrollToVerticalOffset(nextOffset);
+                _pendingReorder = GetInternalDragHitPoint(cursor);
             }
         }
 
@@ -2326,20 +2399,24 @@ namespace GhostDesk
                 }
             }
 
-            int targetIndex = FindPreviewIndex(point);
-            int currentIndex = _dragPreviewOrder.IndexOf(dragged);
-            if (targetIndex == currentIndex)
+            if (_dragSlotRects == null || _dragSlotRects.Count != _itemsHost.Children.Count)
             {
-                return;
+                _dragSlotRects = CaptureDragSlotRects();
             }
 
+            int currentIndex = _dragPreviewOrder.IndexOf(dragged);
+            int targetIndex = FindDragSlotIndex(_dragSlotRects, point, currentIndex);
             if (targetIndex < 0)
             {
                 targetIndex = 0;
             }
-            if (targetIndex > _dragPreviewOrder.Count)
+            if (targetIndex >= _dragPreviewOrder.Count)
             {
-                targetIndex = _dragPreviewOrder.Count;
+                targetIndex = _dragPreviewOrder.Count - 1;
+            }
+            if (targetIndex == currentIndex)
+            {
+                return;
             }
 
             List<DesktopItemControl> nextOrder = new List<DesktopItemControl>(_dragPreviewOrder);
@@ -2351,53 +2428,29 @@ namespace GhostDesk
             nextOrder.Insert(targetIndex, dragged);
             _dragPreviewOrder = nextOrder;
 
-            Dictionary<DesktopItemControl, Point> anchors = CaptureBaseItemPositions();
-            foreach (DesktopItemControl item in nextOrder)
+            for (int previewIndex = 0; previewIndex < nextOrder.Count; previewIndex++)
             {
-                if (ReferenceEquals(item, dragged) || !anchors.ContainsKey(item))
-                {
-                    continue;
-                }
-
+                DesktopItemControl item = nextOrder[previewIndex];
                 int anchorIndex = _itemsHost.Children.IndexOf(item);
-                int previewIndex = nextOrder.IndexOf(item);
-                if (anchorIndex < 0 || previewIndex < 0 || anchorIndex == previewIndex)
+                if (anchorIndex < 0 ||
+                    anchorIndex >= _dragSlotRects.Count ||
+                    previewIndex >= _dragSlotRects.Count)
                 {
-                    Point zero = new Point(0.0, 0.0);
-                    MoveIconToOffset(item, zero.X, zero.Y);
                     continue;
                 }
 
-                double cellWidth = GetItemCellWidth(item);
-                double cellHeight = GetItemCellHeight(item);
-                int columns = Math.Max(1, (int)Math.Floor(_itemsHost.ActualWidth / cellWidth));
-                int anchorColumn = anchorIndex % columns;
-                int previewColumn = previewIndex % columns;
-                int anchorRow = anchorIndex / columns;
-                int previewRow = previewIndex / columns;
-                MoveIconToOffset(
-                    item,
-                    (previewColumn - anchorColumn) * cellWidth,
-                    (previewRow - anchorRow) * cellHeight);
+                double dx = _dragSlotRects[previewIndex].X - _dragSlotRects[anchorIndex].X;
+                double dy = _dragSlotRects[previewIndex].Y - _dragSlotRects[anchorIndex].Y;
+                double duration = ReferenceEquals(item, dragged)
+                    ? PlaceholderGlideDurationMs
+                    : ReorderSlideDurationMs;
+                MoveIconToOffset(item, dx, dy, duration);
             }
-
-            ClearItemMotion(dragged);
         }
 
-        private double GetItemCellWidth(DesktopItemControl item)
+        private List<Rect> CaptureDragSlotRects()
         {
-            return item.ActualWidth + item.Margin.Left + item.Margin.Right;
-        }
-
-        private double GetItemCellHeight(DesktopItemControl item)
-        {
-            return item.ActualHeight + item.Margin.Top + item.Margin.Bottom;
-        }
-
-        private Dictionary<DesktopItemControl, Point> CaptureBaseItemPositions()
-        {
-            Dictionary<DesktopItemControl, Point> positions =
-                new Dictionary<DesktopItemControl, Point>(_itemsHost.Children.Count);
+            List<Rect> rects = new List<Rect>(_itemsHost.Children.Count);
             foreach (UIElement child in _itemsHost.Children)
             {
                 DesktopItemControl item = child as DesktopItemControl;
@@ -2414,13 +2467,35 @@ namespace GhostDesk
                     point.Y -= transform.Y;
                 }
 
-                positions[item] = point;
+                double width = item.RenderSize.Width > 0 ? item.RenderSize.Width : 82.0;
+                double height = item.RenderSize.Height > 0 ? item.RenderSize.Height : 94.0;
+                rects.Add(new Rect(point.X, point.Y, width, height));
             }
 
-            return positions;
+            return rects;
+        }
+
+        private Point GetInternalDragHitPoint(Point screenPoint)
+        {
+            Point hostPoint = PointToItemsHost(screenPoint);
+            if (_internalDragItem == null)
+            {
+                return hostPoint;
+            }
+
+            double width = _internalDragItem.ActualWidth > 0 ? _internalDragItem.ActualWidth : 82.0;
+            double height = _internalDragItem.ActualHeight > 0 ? _internalDragItem.ActualHeight : 94.0;
+            return new Point(
+                hostPoint.X - _internalDragGrabOffset.X + width * 0.5,
+                hostPoint.Y - _internalDragGrabOffset.Y + height * 0.5);
         }
 
         private void MoveIconToOffset(DesktopItemControl item, double x, double y)
+        {
+            MoveIconToOffset(item, x, y, ReorderSlideDurationMs);
+        }
+
+        private void MoveIconToOffset(DesktopItemControl item, double x, double y, double durationMs)
         {
             TranslateTransform transform = item.RenderTransform as TranslateTransform;
             if (transform == null)
@@ -2457,9 +2532,31 @@ namespace GhostDesk
             state.Start = new Point(transform.X, transform.Y);
             state.Target = target;
             state.Started = Stopwatch.GetTimestamp();
+            state.DurationMs = durationMs > 1.0 ? durationMs : ReorderSlideDurationMs;
             state.Active = true;
             _itemTargetOffsets[item] = target;
             EnsureReorderFrame();
+        }
+
+        private void SetItemMotionOffsetImmediate(DesktopItemControl item, double x, double y)
+        {
+            if (item == null)
+            {
+                return;
+            }
+
+            TranslateTransform transform = item.RenderTransform as TranslateTransform;
+            if (transform == null)
+            {
+                transform = new TranslateTransform();
+                item.RenderTransform = transform;
+            }
+
+            transform.BeginAnimation(TranslateTransform.XProperty, null);
+            transform.BeginAnimation(TranslateTransform.YProperty, null);
+            transform.X = x;
+            transform.Y = y;
+            _itemTargetOffsets[item] = new Point(x, y);
         }
 
         private void AdvanceIconMotions()
@@ -2475,7 +2572,8 @@ namespace GhostDesk
                 long elapsedTicks = (now - state.Started) * TimeSpan.TicksPerSecond /
                     Stopwatch.Frequency;
                 double milliseconds = TimeSpan.FromTicks(elapsedTicks).TotalMilliseconds;
-                double progress = Math.Min(1.0, milliseconds / 210.0);
+                double duration = state.DurationMs > 1.0 ? state.DurationMs : ReorderSlideDurationMs;
+                double progress = Math.Min(1.0, milliseconds / duration);
                 double remaining = 1.0 - progress;
                 double eased = 1.0 - remaining * remaining * remaining;
                 state.Transform.X = state.Start.X + (state.Target.X - state.Start.X) * eased;
@@ -2502,34 +2600,136 @@ namespace GhostDesk
             return false;
         }
 
-        private int FindPreviewIndex(Point point)
+        internal static int FindDragSlotIndex(IList<Rect> slots, Point hitPoint, int currentSlot)
         {
-            int nearestIndex = 0;
-            double nearestDistance = double.MaxValue;
-            double nearestCenterX = 0;
-            for (int index = 0; index < _itemsHost.Children.Count; index++)
+            if (slots == null || slots.Count == 0)
             {
-                UIElement child = _itemsHost.Children[index];
-                Point topLeft = child.TranslatePoint(new Point(0, 0), _itemsHost);
-                double centerX = topLeft.X + child.RenderSize.Width * 0.5;
-                double centerY = topLeft.Y + child.RenderSize.Height * 0.5;
-                double deltaX = point.X - centerX;
-                double deltaY = point.Y - centerY;
-                double distance = deltaX * deltaX + deltaY * deltaY;
-                if (distance < nearestDistance)
+                return 0;
+            }
+
+            if (currentSlot >= 0 && currentSlot < slots.Count)
+            {
+                Rect current = slots[currentSlot];
+                if (hitPoint.X >= current.Left - ReorderHysteresis &&
+                    hitPoint.X <= current.Right + ReorderHysteresis &&
+                    hitPoint.Y >= current.Top - ReorderHysteresis &&
+                    hitPoint.Y <= current.Bottom + ReorderHysteresis)
                 {
-                    nearestDistance = distance;
-                    nearestIndex = index;
-                    nearestCenterX = centerX;
+                    return currentSlot;
                 }
             }
 
-            if (_itemsHost.Children.Count == 0 || point.X < nearestCenterX)
+            for (int index = 0; index < slots.Count; index++)
             {
-                return nearestIndex;
+                if (slots[index].Contains(hitPoint))
+                {
+                    return index;
+                }
             }
 
-            return nearestIndex + 1;
+            List<int> rowStarts = new List<int>();
+            List<int> rowEnds = new List<int>();
+            List<double> rowTops = new List<double>();
+            List<double> rowBottoms = new List<double>();
+            List<double> rowCenters = new List<double>();
+
+            for (int index = 0; index < slots.Count; index++)
+            {
+                Rect slot = slots[index];
+                double slotCenterY = slot.Top + slot.Height * 0.5;
+                if (rowStarts.Count == 0)
+                {
+                    rowStarts.Add(index);
+                    rowEnds.Add(index);
+                    rowTops.Add(slot.Top);
+                    rowBottoms.Add(slot.Bottom);
+                    rowCenters.Add(slotCenterY);
+                    continue;
+                }
+
+                int rowIdx = rowStarts.Count - 1;
+                double tolerance = Math.Max(16.0, slot.Height * 0.5);
+                if (Math.Abs(slotCenterY - rowCenters[rowIdx]) <= tolerance)
+                {
+                    rowEnds[rowIdx] = index;
+                    if (slot.Top < rowTops[rowIdx])
+                    {
+                        rowTops[rowIdx] = slot.Top;
+                    }
+                    if (slot.Bottom > rowBottoms[rowIdx])
+                    {
+                        rowBottoms[rowIdx] = slot.Bottom;
+                    }
+                }
+                else
+                {
+                    rowStarts.Add(index);
+                    rowEnds.Add(index);
+                    rowTops.Add(slot.Top);
+                    rowBottoms.Add(slot.Bottom);
+                    rowCenters.Add(slotCenterY);
+                }
+            }
+
+            int targetRow = -1;
+            if (hitPoint.Y < rowTops[0])
+            {
+                targetRow = 0;
+            }
+            else if (hitPoint.Y > rowBottoms[rowBottoms.Count - 1])
+            {
+                return slots.Count - 1;
+            }
+            else
+            {
+                double bestRowDistance = double.MaxValue;
+                for (int r = 0; r < rowStarts.Count; r++)
+                {
+                    if (hitPoint.Y >= rowTops[r] - 4.0 && hitPoint.Y <= rowBottoms[r] + 4.0)
+                    {
+                        targetRow = r;
+                        break;
+                    }
+
+                    double dist = Math.Abs(hitPoint.Y - rowCenters[r]);
+                    if (dist < bestRowDistance)
+                    {
+                        bestRowDistance = dist;
+                        targetRow = r;
+                    }
+                }
+            }
+
+            if (targetRow < 0)
+            {
+                targetRow = 0;
+            }
+
+            int start = rowStarts[targetRow];
+            int end = rowEnds[targetRow];
+            if (hitPoint.X <= slots[start].Left)
+            {
+                return start;
+            }
+            if (hitPoint.X >= slots[end].Right)
+            {
+                return end;
+            }
+
+            int bestSlot = start;
+            double bestXDist = double.MaxValue;
+            for (int index = start; index <= end; index++)
+            {
+                double centerX = slots[index].Left + slots[index].Width * 0.5;
+                double dist = Math.Abs(hitPoint.X - centerX);
+                if (dist < bestXDist)
+                {
+                    bestXDist = dist;
+                    bestSlot = index;
+                }
+            }
+
+            return bestSlot;
         }
 
         private void CommitVisualOrder()
@@ -2693,6 +2893,9 @@ namespace GhostDesk
                 return;
             }
 
+            ClearAllItemMotions();
+            _dragSlotRects = CaptureDragSlotRects();
+
             Point sourceTopLeft = source.TranslatePoint(new Point(0, 0), _dragLayer);
             _internalDragGrabOffset = new Point(
                 layerPoint.X - sourceTopLeft.X,
@@ -2728,10 +2931,6 @@ namespace GhostDesk
                 source.CaptureMouse();
             }
 
-            ClearItemMotion(source);
-            source.Opacity = 0.0;
-            source.IsHitTestVisible = false;
-
             DesktopItemControl ghost = source.CreateDragClone();
             ghost.Width = source.ActualWidth > 0 ? source.ActualWidth : source.Width;
             ghost.Height = source.ActualHeight > 0 ? source.ActualHeight : source.Height;
@@ -2740,6 +2939,12 @@ namespace GhostDesk
             ghost.IsHitTestVisible = false;
             ghost.ToolTip = null;
             ghost.ContextMenu = null;
+
+            ClearItemMotion(source);
+            source.SetDragPlaceholderState(true);
+            source.Opacity = 1.0;
+            source.IsHitTestVisible = false;
+            Panel.SetZIndex(source, -1);
             _internalDragGhostMotion = new TranslateTransform();
             TransformGroup ghostTransforms = new TransformGroup();
             ghostTransforms.Children.Add(new ScaleTransform(1.06, 1.06));
@@ -2814,9 +3019,9 @@ namespace GhostDesk
 
             UpdateDragPointer(screenPoint);
 
-            if (ContainsScreenPoint(screenPoint))
+            if (ContainsScreenPoint(screenPoint, InternalDragExitMargin))
             {
-                QueueReorderPreview(PointToItemsHost(screenPoint));
+                QueueReorderPreview(GetInternalDragHitPoint(screenPoint));
             }
             else
             {
@@ -2831,10 +3036,74 @@ namespace GhostDesk
                 return;
             }
 
-            PreviewReorder(PointToItemsHost(screenPoint), _internalDragItem);
+            DesktopItemControl droppedItem = _internalDragItem;
+            PreviewReorder(GetInternalDragHitPoint(screenPoint), droppedItem);
             List<DesktopItemControl> previewOrder = _dragPreviewOrder;
-            EndInternalDrag();
+            List<Rect> slotRects = _dragSlotRects;
+
+            Dictionary<DesktopItemControl, Point> visualPositions =
+                new Dictionary<DesktopItemControl, Point>(_itemsHost.Children.Count);
+            Point hostCursor = PointToItemsHost(screenPoint);
+            Point droppedVisual = new Point(
+                hostCursor.X - _internalDragGrabOffset.X,
+                hostCursor.Y - _internalDragGrabOffset.Y);
+
+            if (slotRects != null && slotRects.Count == _itemsHost.Children.Count)
+            {
+                for (int index = 0; index < _itemsHost.Children.Count; index++)
+                {
+                    DesktopItemControl child = _itemsHost.Children[index] as DesktopItemControl;
+                    if (child == null)
+                    {
+                        continue;
+                    }
+
+                    if (ReferenceEquals(child, droppedItem))
+                    {
+                        visualPositions[child] = droppedVisual;
+                        continue;
+                    }
+
+                    TranslateTransform transform = child.RenderTransform as TranslateTransform;
+                    double tx = transform != null ? transform.X : 0.0;
+                    double ty = transform != null ? transform.Y : 0.0;
+                    visualPositions[child] = new Point(
+                        slotRects[index].X + tx,
+                        slotRects[index].Y + ty);
+                }
+            }
+
+            FinishInternalDragSession(false);
             CommitVisualOrder(previewOrder);
+
+            if (previewOrder != null &&
+                slotRects != null &&
+                previewOrder.Count == slotRects.Count)
+            {
+                for (int newIndex = 0; newIndex < previewOrder.Count; newIndex++)
+                {
+                    DesktopItemControl item = previewOrder[newIndex];
+                    Point visualPos;
+                    if (item == null || !visualPositions.TryGetValue(item, out visualPos))
+                    {
+                        continue;
+                    }
+
+                    Point targetPos = new Point(slotRects[newIndex].X, slotRects[newIndex].Y);
+                    double dx = visualPos.X - targetPos.X;
+                    double dy = visualPos.Y - targetPos.Y;
+                    if (Math.Abs(dx) > 0.5 || Math.Abs(dy) > 0.5)
+                    {
+                        SetItemMotionOffsetImmediate(item, dx, dy);
+                        MoveIconToOffset(item, 0.0, 0.0, DropSettleDurationMs);
+                    }
+                }
+            }
+
+            if (!HasActiveIconMotions())
+            {
+                CancelReorderFrame();
+            }
         }
 
         private void QueueOleFallback()
@@ -2870,7 +3139,7 @@ namespace GhostDesk
                     return;
                 }
 
-                if (ContainsScreenPoint(GetCursorScreenPoint()))
+                if (ContainsScreenPoint(GetCursorScreenPoint(), InternalDragExitMargin))
                 {
                     _oleFallbackPending = false;
                     return;
@@ -3087,6 +3356,11 @@ namespace GhostDesk
 
         private void EndInternalDrag()
         {
+            FinishInternalDragSession(true);
+        }
+
+        private void FinishInternalDragSession(bool clearMotions)
+        {
             if (!_internalDragActive && _internalDragGhost == null)
             {
                 return;
@@ -3100,6 +3374,7 @@ namespace GhostDesk
             _oleTransferRunning = false;
             _resumeCaptureFromOle = false;
             _dragPreviewOrder = null;
+            _dragSlotRects = null;
 
             if (_internalDragGhost != null)
             {
@@ -3118,13 +3393,19 @@ namespace GhostDesk
             if (source != null)
             {
                 ClearItemMotion(source);
+                source.SetDragPlaceholderState(false);
                 source.Opacity = 1.0;
                 source.IsHitTestVisible = true;
+                Panel.SetZIndex(source, 0);
                 source.ReleaseMouseCaptureForDrag();
             }
 
-            ClearAllItemMotions();
-            CancelReorderFrame();
+            if (clearMotions)
+            {
+                ClearAllItemMotions();
+                CancelReorderFrame();
+            }
+
             SetInteraction(false);
         }
 
@@ -3749,11 +4030,16 @@ namespace GhostDesk
 
         internal bool ContainsScreenPoint(Point screenPoint)
         {
+            return ContainsScreenPoint(screenPoint, 0.0);
+        }
+
+        internal bool ContainsScreenPoint(Point screenPoint, double margin)
+        {
             try
             {
                 Point local = PointFromScreen(screenPoint);
-                return local.X >= 0 && local.X <= ActualWidth &&
-                       local.Y >= 0 && local.Y <= ActualHeight;
+                return local.X >= -margin && local.X <= ActualWidth + margin &&
+                       local.Y >= -margin && local.Y <= ActualHeight + margin;
             }
             catch
             {
@@ -4823,6 +5109,34 @@ namespace GhostDesk
 
             e.Handled = true;
             owner.BeginInternalDrag(this, owner.PointToDragLayer(position));
+        }
+
+        internal void SetDragPlaceholderState(bool active)
+        {
+            if (active)
+            {
+                if (_inner != null)
+                {
+                    _inner.Opacity = 0.0;
+                    _inner.Background = Brushes.Transparent;
+                }
+
+                Background = new SolidColorBrush(Color.FromArgb(26, 255, 255, 255));
+                BorderBrush = new SolidColorBrush(Color.FromArgb(92, 255, 255, 255));
+                BorderThickness = new Thickness(1);
+            }
+            else
+            {
+                if (_inner != null)
+                {
+                    _inner.Opacity = 1.0;
+                    _inner.Background = Brushes.Transparent;
+                }
+
+                Background = Brushes.Transparent;
+                BorderBrush = null;
+                BorderThickness = new Thickness(0);
+            }
         }
 
         public DesktopItemControl CreateDragClone()

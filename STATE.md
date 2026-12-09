@@ -1,6 +1,6 @@
 # STATE —— 唯一事实源
 
-最后更新：2026-12-06 12:36 by Antigravity/修复剩余Bug与发布v1.5.0
+最后更新：2026-12-09 15:10 by Antigravity/分区图标拖动换位优化
 
 > 规矩：动任何文件之前先读这份；要走的时候把这份补上。多个 Agent、多个会话同时开的时候，靠下面的「占用」和「会话登记」两张表不打架。
 
@@ -25,6 +25,7 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 
 | 会话 | 管什么 | 最后活动 | 备注 |
 |---|---|---|---|
+| ~~Antigravity / 分区图标拖动换位优化（已收工）~~ | `src\RegionControl.cs`、`STATE.md` | 2026-12-09 15:10 | 修复分区内图标拖动换位命中、占位提示、防抖动与落位动画（34+14 项测试通过） |
 | ~~Antigravity / 修复剩余Bug与发布v1.5.0（已收工）~~ | `src\AppConfig.cs`、`Program.cs`、`RegionControl.cs`、`DesktopWindow.cs`、`AppInfo.cs`、`README.md`、`STATE.md` | 2026-12-06 12:36 | 修复 Bug #3/#4/#5/#6/#7，打包发布 v1.5.0 正式版 |
 | ~~Antigravity / 项目分析与设置页重构（已收工）~~ | `src\SettingsWindow.cs`、`ItemStorage.cs`、`RegionControl.cs`、`DesktopWindow.cs`、`IconHelper.cs`、`STATE.md` | 2026-12-06 00:17 | 更换设置页真实软件图标 + 修复 Bug #9、#1、#2 并通过 34 项回归测试 |
 | 分区贴边与发布（本会话） | `src\RegionControl.cs`、`DesktopWindow.cs`、`AppInfo.cs`、`README.md`、`STATE.md` | 2026-12-05 02:14 | 分区标题 + 贴边对齐 + 记事本编辑扩展名，发布 v1.4.9 |
@@ -41,6 +42,8 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 ## 最近改动
 
 > 每条格式：〔时间〕Agent/会话 做了什么 → 结论落在 路径。历史条目按原样保留，不追溯。
+
+- 〔2026-12-09 15:10〕Antigravity/分区图标拖动换位优化 修复分区内图标拖动换位卡顿/跳格/抖动/闪烁问题：拖动开始时固定采样 `_dragSlotRects` 真实布局坐标，改用幽灵图标中心（`GetInternalDragHitPoint`）命中行分组网格 `FindDragSlotIndex`（含 8px 滞回防抖、未满末行右下留白归位到末槽），彻底消除 `nearestIndex + 1` 正向跳格与动画坐标污染；源位改用虚线玻璃占位框（`SetDragPlaceholderState`）并随目标槽平滑滑动；松手时在 `FinishInternalDragSession(false)` + `CommitVisualOrder(previewOrder)` 后对落位图标及邻位补全 `150ms` 平滑归位动画；新增 12px 边缘防误触拖出容差、`TryAutoScrollDuringDrag` 边缘自动滚动，并修复 `Region_Drop` 同区拖放调无参 `CommitVisualOrder()` 的遗漏；隔离编译通过，34 项回归测试 + 14 项拖动命中专项测试全通过（未触碰 `bin\GhostDesk.exe`） → 结论落在 `src\RegionControl.cs`、`STATE.md`。
 
 - 〔2026-12-06 12:36〕Antigravity/修复剩余Bug与发布v1.5.0 修复 `GhostDesk潜在Bug修复清单.md` 剩余 5 项（#3 `ConfigStore.Save` 加 `SaveLock` 并做集合快照且 `BeginApplyUpdate` 回切 UI 线程保存、#4 `Program.RestartApplication` 还原资源管理器隐藏文件注册表原值、#5 `RegionControl.UpdateCollapsedTitleMaxWidth` 启动回退读 `Height` 并监听 `SizeChanged`、#6 `RegionControl.BeginModalDialog`/`EndModalDialog` 计数锁防止重命名/自定义图标/选文件/选文件夹/批量添加/材质编辑弹窗期间悬停展开分区自动收起、#7 `DesktopWindow.PausedChanged` 事件同步托盘菜单「暂停自动隐藏」勾选）；34 项回归测试与专项测试全通过；版本 1.4.9→1.5.0、`README.md` 两条下载链接同步；在 `%TEMP%` 隔离副本构建 `GhostDesk-Setup-1.5.0.exe`(2596436 B) 与 `GhostDesk-v1.5.0-win-x64.zip`(446100 B)（未动本机 `bin\GhostDesk.exe`），commit `547e832`、tag `v1.5.0` 并发布 GitHub Release → 结论落在 `src\AppConfig.cs`、`src\Program.cs`、`src\RegionControl.cs`、`src\DesktopWindow.cs`、`src\AppInfo.cs`、`README.md`、`STATE.md`。
 
