@@ -1,6 +1,6 @@
 # STATE —— 唯一事实源
 
-最后更新：2026-12-15 02:04 by Antigravity/发布v1.6.0正式版
+最后更新：2026-12-15 02:15 by Antigravity/批次1-2缺陷修复与低占用优化
 
 > 规矩：动任何文件之前先读这份；要走的时候把这份补上。多个 Agent、多个会话同时开的时候，靠下面的「占用」和「会话登记」两张表不打架。
 
@@ -25,6 +25,7 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 
 | 会话 | 管什么 | 最后活动 | 备注 |
 |---|---|---|---|
+| ~~Antigravity / 批次1-2缺陷修复与低占用优化（已收工）~~ | `src\Interop.cs`、`IconHelper.cs`、`DesktopWindow.cs`、`Program.cs`、`ScheduledTaskRunner.cs`、`UpdateChecker.cs`、`GlassTheme.cs`、`StorageSafety.cs`、`STATE.md` | 2026-12-15 02:15 | 修复B01/B04/B05/B09/B12/B13/B14/B16(StorageSafety)并落地P01/P03/P04/P08(GlassTheme)/P10/P11（34+5项测试全通过） |
 | ~~Antigravity / 发布v1.6.0正式版（已收工）~~ | `src\AppInfo.cs`、`README.md`、`STATE.md` | 2026-12-15 02:04 | 版本 1.5.1→1.6.0、隔离打包并发布 v1.6.0 正式版（34项回归测试通过） |
 | ~~Antigravity / 修复标题栏拖拽交接并新增悬停延迟设置（已收工）~~ | `src\AppConfig.cs`、`DesktopWindow.cs`、`RegionControl.cs`、`SettingsWindow.cs`、`STATE.md` | 2026-12-15 01:57 | 修复标题栏拖拽交接坐标失真与悬停闪框 + 设置页新增分组悬停展开延迟滑块（34+20测试通过） |
 | ~~Antigravity / 分组支持标题栏拖拽移动与悬停防误触（已收工）~~ | `src\GroupFolderWindow.cs`、`src\RegionControl.cs`、`STATE.md` | 2026-12-15 01:51 | 弹窗标题栏拖拽交接移动分组 + 悬停展开调至380ms（0警告，34+17测试通过） |
@@ -51,6 +52,8 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 ## 最近改动
 
 > 每条格式：〔时间〕Agent/会话 做了什么 → 结论落在 路径。历史条目按原样保留，不追溯。
+
+- 〔2026-12-15 02:15〕Antigravity/批次1-2缺陷修复与低占用优化 完成诊断报告批次 1 与批次 2（不涉及 `RegionControl.cs` / `GroupFolderWindow.cs`）：①修复 `IconHelper` 中 `SHGetFileInfo` 返回值误当 `HICON` 与 `info.hIcon` / `ToBitmap()` / `IShellItemImageFactory` 句柄泄漏（`B01`）、`Program.CreateTrayIcon` 兜底句柄释放（`B01`）、全屏暂停时 `_layerRestoreTimer` 被 200ms 轮询饿死（`B04`）、`DesktopWindow` 高频轮询改 Win32 `OpenProcess` + `QueryFullProcessImageName` 并静态缓存 `CurrentProcessId` 与定期清理 `_processNameCache`（`B05`）、自动更新重启不再清空 `ShowHiddenFiles`（`B09`）、`ScheduledTaskRunner.ResolveFirstRunUtc` 补传 `OnceDate` 且完成后通过 `TasksChanged` 刷新设置页（`B12`）、`ApplyDesktopAreaBounds` 同步 `_guideLayer` 与 `OnClosed` 清理钩子/定时器（`B13`）、`Program` 后台更新回调 `Dispatcher` 判空与 `UpdateChecker.BuildDownloadUrl` 优先匹配 `.zip` asset（`B14`）、`StorageManifest.FindOrphans` 锁内快照字典（`B16`）；②落地低占用优化：`DesktopWindow` 全屏检测改 `SetWinEventHook` 事件驱动 + 复用 `StringBuilder` + `WM_SETTINGCHANGE` 仅响应 `SPI_SETWORKAREA`/工作区变化（`P01`/`P04`）、`ScheduledTaskRunner` 改动态精确睡眠并在无启用任务时停表（`P03`）、`GlassTheme` 全部命名画刷与 `CreateBrush` 冻结缓存（`P08`）、`IconHelper` 缩略图长边限 96px 与 256 项 LRU 缓存（`P10`）、启动与关闭设置页后单次工作集裁剪（`P11`）；隔离编译 0 警告，34 项回归测试 + 5 项批次 1-2 专项测试全通过（未触碰本机 `bin\GhostDesk.exe`） → 结论落在 `src\Interop.cs`、`src\IconHelper.cs`、`src\DesktopWindow.cs`、`src\Program.cs`、`src\ScheduledTaskRunner.cs`、`src\UpdateChecker.cs`、`src\GlassTheme.cs`、`src\StorageSafety.cs`、`STATE.md`。
 
 - 〔2026-12-15 02:04〕Antigravity/发布v1.6.0正式版 打包发布 `v1.6.0` 正式版：版本 `1.5.1→1.6.0`、`README.md` 补充二次分类分组说明并同步两条下载链接；在 `%TEMP%` 隔离副本编译并运行 `StorageLifecycleTests.exe`（34 passed, 0 failed），构建 `GhostDesk-Setup-1.6.0.exe`（2658545 B）与 `GhostDesk-v1.6.0-win-x64.zip`（477080 B）（未触碰本机 `bin\GhostDesk.exe`）；commit `7f9c043`、tag `v1.6.0` 推送 `origin` 并发布 GitHub Release → 结论落在 `src\AppInfo.cs`、`README.md`、`STATE.md`。
 

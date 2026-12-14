@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -17,70 +18,111 @@ namespace GhostDesk
         private const int DwmwaUseImmersiveDarkMode = 20;
         private const int DwmwaSystemBackdropType = 38;
         private const int BackdropTransientWindow = 3;
+        private const int MaxBrushCacheSize = 256;
+        private static readonly object BrushCacheLock = new object();
+        private static readonly Dictionary<uint, SolidColorBrush> BrushCache =
+            new Dictionary<uint, SolidColorBrush>();
+        private static readonly FontFamily DefaultFontFamily =
+            new FontFamily("Microsoft YaHei UI");
         private static Style _contextMenuStyle;
 
         public static readonly Color TextPrimary = Color.FromRgb(238, 244, 255);
         public static readonly Color TextSecondary = Color.FromRgb(168, 178, 196);
         public static readonly Color Accent = Color.FromRgb(112, 208, 255);
 
+        private static readonly SolidColorBrush _textPrimaryBrush = CreateFrozenBrush(255, TextPrimary.R, TextPrimary.G, TextPrimary.B);
+        private static readonly SolidColorBrush _textSecondaryBrush = CreateFrozenBrush(255, TextSecondary.R, TextSecondary.G, TextSecondary.B);
+        private static readonly SolidColorBrush _hairlineBrush = CreateFrozenBrush(30, 255, 255, 255);
+        private static readonly SolidColorBrush _cardBrush = CreateFrozenBrush(25, 255, 255, 255);
+        private static readonly SolidColorBrush _hoverBrush = CreateFrozenBrush(42, 255, 255, 255);
+        private static readonly SolidColorBrush _primaryBrush = CreateFrozenBrush(84, 58, 178, 255);
+        private static readonly SolidColorBrush _primaryBorderBrush = CreateFrozenBrush(130, 108, 216, 255);
+        private static readonly SolidColorBrush _dangerBrush = CreateFrozenBrush(38, 255, 92, 122);
+        private static readonly SolidColorBrush _dangerBorderBrush = CreateFrozenBrush(92, 255, 118, 151);
+        private static readonly SolidColorBrush _inputBrush = CreateFrozenBrush(28, 16, 22, 34);
+        private static readonly SolidColorBrush _inputBorderBrush = CreateFrozenBrush(64, 255, 255, 255);
+
+        private static SolidColorBrush CreateFrozenBrush(byte alpha, byte red, byte green, byte blue)
+        {
+            SolidColorBrush brush = new SolidColorBrush(Color.FromArgb(alpha, red, green, blue));
+            brush.Freeze();
+            return brush;
+        }
+
         public static Brush TextPrimaryBrush
         {
-            get { return new SolidColorBrush(TextPrimary); }
+            get { return _textPrimaryBrush; }
         }
 
         public static Brush TextSecondaryBrush
         {
-            get { return new SolidColorBrush(TextSecondary); }
+            get { return _textSecondaryBrush; }
         }
 
         public static Brush HairlineBrush
         {
-            get { return CreateBrush(30, 255, 255, 255); }
+            get { return _hairlineBrush; }
         }
 
         public static Brush CardBrush
         {
-            get { return CreateBrush(25, 255, 255, 255); }
+            get { return _cardBrush; }
         }
 
         public static Brush HoverBrush
         {
-            get { return CreateBrush(42, 255, 255, 255); }
+            get { return _hoverBrush; }
         }
 
         public static Brush PrimaryBrush
         {
-            get { return CreateBrush(84, 58, 178, 255); }
+            get { return _primaryBrush; }
         }
 
         public static Brush PrimaryBorderBrush
         {
-            get { return CreateBrush(130, 108, 216, 255); }
+            get { return _primaryBorderBrush; }
         }
 
         public static Brush DangerBrush
         {
-            get { return CreateBrush(38, 255, 92, 122); }
+            get { return _dangerBrush; }
         }
 
         public static Brush DangerBorderBrush
         {
-            get { return CreateBrush(92, 255, 118, 151); }
+            get { return _dangerBorderBrush; }
         }
 
         public static Brush InputBrush
         {
-            get { return CreateBrush(28, 16, 22, 34); }
+            get { return _inputBrush; }
         }
 
         public static Brush InputBorderBrush
         {
-            get { return CreateBrush(64, 255, 255, 255); }
+            get { return _inputBorderBrush; }
         }
 
         public static Brush CreateBrush(int alpha, byte red, byte green, byte blue)
         {
-            return new SolidColorBrush(Color.FromArgb((byte)alpha, red, green, blue));
+            byte a = (byte)Math.Max(0, Math.Min(255, alpha));
+            uint key = ((uint)a << 24) | ((uint)red << 16) | ((uint)green << 8) | blue;
+            lock (BrushCacheLock)
+            {
+                SolidColorBrush cached;
+                if (BrushCache.TryGetValue(key, out cached))
+                {
+                    return cached;
+                }
+
+                SolidColorBrush created = CreateFrozenBrush(a, red, green, blue);
+                if (BrushCache.Count < MaxBrushCacheSize)
+                {
+                    BrushCache[key] = created;
+                }
+                return created;
+            }
         }
 
         public static void ApplyContextMenuStyle(ContextMenu menu)
@@ -227,7 +269,7 @@ namespace GhostDesk
             window.WindowStyle = WindowStyle.None;
             window.AllowsTransparency = true;
             window.Background = Brushes.Transparent;
-            window.FontFamily = new FontFamily("Microsoft YaHei UI");
+            window.FontFamily = DefaultFontFamily;
             window.Foreground = TextPrimaryBrush;
         }
 

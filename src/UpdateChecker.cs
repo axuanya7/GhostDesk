@@ -206,7 +206,7 @@ namespace GhostDesk
                     Url = string.IsNullOrWhiteSpace(latest.HtmlUrl)
                         ? AppInfo.ReleasesUrl
                         : latest.HtmlUrl,
-                    DownloadUrl = BuildDownloadUrl(latest.TagName, latestVersion),
+                    DownloadUrl = BuildDownloadUrl(latest.TagName, latestVersion, latest.Assets),
                     ReleaseNotes = notes.ToString().Trim(),
                     ReleaseCount = newer.Count,
                     NotesIntro = intro
@@ -238,7 +238,7 @@ namespace GhostDesk
                     Url = string.IsNullOrWhiteSpace(release.HtmlUrl)
                         ? AppInfo.ReleasesUrl
                         : release.HtmlUrl,
-                    DownloadUrl = BuildDownloadUrl(release.TagName, remoteVersion),
+                    DownloadUrl = BuildDownloadUrl(release.TagName, remoteVersion, release.Assets),
                     ReleaseNotes = NormalizeNotes(release.Body),
                     ReleaseCount = 1,
                     NotesIntro = "下面是 GhostDesk " + remoteVersion + " 的更新内容。"
@@ -269,8 +269,48 @@ namespace GhostDesk
 
             return body;
         }
-        private static string BuildDownloadUrl(string tagName, string version)
+        internal static string BuildDownloadUrl(string tagName, string version)
         {
+            return BuildDownloadUrl(tagName, version, null);
+        }
+
+        internal static string BuildDownloadUrl(string tagName, string version, GitHubAsset[] assets)
+        {
+            if (assets != null && assets.Length > 0)
+            {
+                string firstZipUrl = null;
+                for (int i = 0; i < assets.Length; i++)
+                {
+                    GitHubAsset asset = assets[i];
+                    if (asset == null || string.IsNullOrWhiteSpace(asset.browser_download_url))
+                    {
+                        continue;
+                    }
+
+                    string name = (asset.name ?? "").Trim();
+                    if (!name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    string url = asset.browser_download_url.Trim();
+                    if (name.IndexOf("GhostDesk", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        return url;
+                    }
+
+                    if (firstZipUrl == null)
+                    {
+                        firstZipUrl = url;
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(firstZipUrl))
+                {
+                    return firstZipUrl;
+                }
+            }
+
             string tag = string.IsNullOrWhiteSpace(tagName) ? "v" + version : tagName.Trim();
             string fileName = "GhostDesk-v" + version + "-win-x64.zip";
             return AppInfo.ReleasesUrl + "/download/" + tag + "/" + fileName;
@@ -513,7 +553,7 @@ namespace GhostDesk
             public bool prerelease { get; set; }
         }
 
-        private sealed class GitHubAsset
+        internal sealed class GitHubAsset
         {
             public string name { get; set; }
 

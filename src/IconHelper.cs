@@ -11,16 +11,93 @@ namespace GhostDesk
 {
     internal static class IconHelper
     {
-        private static readonly Dictionary<string, BitmapSource> Cache =
-            new Dictionary<string, BitmapSource>(StringComparer.OrdinalIgnoreCase);
+        private const int MaxCacheEntries = 256;
+        private static readonly object CacheLock = new object();
+        private static readonly Dictionary<string, CacheEntry> Cache =
+            new Dictionary<string, CacheEntry>(StringComparer.OrdinalIgnoreCase);
+        private static readonly LinkedList<string> CacheOrder =
+            new LinkedList<string>();
+        private static BitmapSource _fallbackAppIcon;
+
+        private sealed class CacheEntry
+        {
+            public BitmapSource Image;
+            public LinkedListNode<string> Node;
+        }
+
+        internal static int CacheCount
+        {
+            get
+            {
+                lock (CacheLock)
+                {
+                    return Cache.Count;
+                }
+            }
+        }
+
+        internal static void ClearCache()
+        {
+            lock (CacheLock)
+            {
+                Cache.Clear();
+                CacheOrder.Clear();
+            }
+        }
+
+        internal static void TrimCache(ICollection<string> activeKeys)
+        {
+            if (activeKeys == null)
+            {
+                return;
+            }
+
+            lock (CacheLock)
+            {
+                List<string> toRemove = new List<string>();
+                foreach (string key in Cache.Keys)
+                {
+                    if (!activeKeys.Contains(key))
+                    {
+                        toRemove.Add(key);
+                    }
+                }
+
+                for (int i = 0; i < toRemove.Count; i++)
+                {
+                    CacheEntry entry;
+                    if (Cache.TryGetValue(toRemove[i], out entry))
+                    {
+                        if (entry.Node != null)
+                        {
+                            CacheOrder.Remove(entry.Node);
+                        }
+                        Cache.Remove(toRemove[i]);
+                    }
+                }
+            }
+        }
 
         public static BitmapSource GetIcon(DesktopItem item)
         {
-            string key = (item.Type ?? "") + "|" + (item.Path ?? "") + "|" + (item.IconPath ?? "");
-            BitmapSource cached;
-            if (Cache.TryGetValue(key, out cached))
+            if (item == null)
             {
-                return cached;
+                return GetFallbackApplicationIcon();
+            }
+
+            string key = (item.Type ?? "") + "|" + (item.Path ?? "") + "|" + (item.IconPath ?? "");
+            lock (CacheLock)
+            {
+                CacheEntry cached;
+                if (Cache.TryGetValue(key, out cached) && cached != null)
+                {
+                    if (cached.Node != null && !ReferenceEquals(cached.Node, CacheOrder.First))
+                    {
+                        CacheOrder.Remove(cached.Node);
+                        CacheOrder.AddFirst(cached.Node);
+                    }
+                    return cached.Image;
+                }
             }
 
             BitmapSource result = ExtractIcon(item);
@@ -28,11 +105,60 @@ namespace GhostDesk
             {
                 result.Freeze();
             }
+
             if (result != null)
             {
-                Cache[key] = result;
+                lock (CacheLock)
+                {
+                    CacheEntry existing;
+                    if (Cache.TryGetValue(key, out existing) && existing != null)
+                    {
+                        existing.Image = result;
+                        if (existing.Node != null && !ReferenceEquals(existing.Node, CacheOrder.First))
+                        {
+                            CacheOrder.Remove(existing.Node);
+                            CacheOrder.AddFirst(existing.Node);
+                        }
+                    }
+                    else
+                    {
+                        LinkedListNode<string> node = CacheOrder.AddFirst(key);
+                        Cache[key] = new CacheEntry { Image = result, Node = node };
+                        while (Cache.Count > MaxCacheEntries && CacheOrder.Last != null)
+                        {
+                            string oldestKey = CacheOrder.Last.Value;
+                            CacheOrder.RemoveLast();
+                            Cache.Remove(oldestKey);
+                        }
+                    }
+                }
             }
             return result;
+        }
+
+        private static BitmapSource GetFallbackApplicationIcon()
+        {
+            if (_fallbackAppIcon != null)
+            {
+                return _fallbackAppIcon;
+            }
+
+            BitmapSource icon = FromIconHandle(SystemIcons.Application.Handle);
+            if (icon == null)
+            {
+                using (Bitmap bitmap = SystemIcons.Application.ToBitmap())
+                {
+                    icon = FromBitmap(bitmap);
+                }
+            }
+
+            if (icon != null && icon.CanFreeze)
+            {
+                icon.Freeze();
+            }
+
+            _fallbackAppIcon = icon;
+            return _fallbackAppIcon;
         }
 
         private static BitmapSource ExtractIcon(DesktopItem item)
@@ -55,8 +181,7 @@ namespace GhostDesk
                     return shellIcon;
                 }
 
-                return FromIconHandle(SystemIcons.Application.Handle) ??
-                       FromBitmap(SystemIcons.Application.ToBitmap());
+                return GetFallbackApplicationIcon();
             }
 
             try
@@ -114,22 +239,22 @@ namespace GhostDesk
                     flags |= NativeMethods.SHGFI_USEFILEATTRIBUTES;
                 }
 
-                IntPtr hIcon = NativeMethods.SHGetFileInfo(
+                IntPtr result = NativeMethods.SHGetFileInfo(
                     path,
                     0,
                     ref info,
                     (uint)Marshal.SizeOf(typeof(NativeMethods.SHFILEINFO)),
                     flags);
 
-                if (hIcon != IntPtr.Zero)
+                if (result != IntPtr.Zero && info.hIcon != IntPtr.Zero)
                 {
                     try
                     {
-                        return FromIconHandle(hIcon);
+                        return FromIconHandle(info.hIcon);
                     }
                     finally
                     {
-                        NativeMethods.DestroyIcon(hIcon);
+                        NativeMethods.DestroyIcon(info.hIcon);
                     }
                 }
             }
@@ -140,8 +265,7 @@ namespace GhostDesk
 
             Diag("  FALLBACK Application icon for: " + (path ?? "<null>") + " | type=" + (item.Type ?? "") + " | iconPath=" + (item.IconPath ?? ""));
 
-            return FromIconHandle(SystemIcons.Application.Handle) ??
-                   FromBitmap(SystemIcons.Application.ToBitmap());
+            return GetFallbackApplicationIcon();
         }
 
         private static string ReadShortcutTarget(string shortcutPath)
@@ -227,22 +351,22 @@ namespace GhostDesk
                     NativeMethods.SHGFI_USEFILEATTRIBUTES;
                 const uint FileAttributeNormal = 0x80;
 
-                IntPtr hIcon = NativeMethods.SHGetFileInfo(
+                IntPtr result = NativeMethods.SHGetFileInfo(
                     path,
                     FileAttributeNormal,
                     ref info,
                     (uint)Marshal.SizeOf(typeof(NativeMethods.SHFILEINFO)),
                     flags);
 
-                if (hIcon != IntPtr.Zero)
+                if (result != IntPtr.Zero && info.hIcon != IntPtr.Zero)
                 {
                     try
                     {
-                        return FromIconHandle(hIcon);
+                        return FromIconHandle(info.hIcon);
                     }
                     finally
                     {
-                        NativeMethods.DestroyIcon(hIcon);
+                        NativeMethods.DestroyIcon(info.hIcon);
                     }
                 }
             }
@@ -253,7 +377,8 @@ namespace GhostDesk
             return null;
         }
 
-        private static BitmapSource LoadCustomIcon(string path)        {
+        private static BitmapSource LoadCustomIcon(string path)
+        {
             if (string.IsNullOrEmpty(path) || !File.Exists(path))
             {
                 return null;
@@ -265,25 +390,7 @@ namespace GhostDesk
                 return ExtractByShellItem(path, 48, NativeMethods.SIIGBF_ICONONLY);
             }
 
-            try
-            {
-                BitmapImage image = new BitmapImage();
-                image.BeginInit();
-                image.CacheOption = BitmapCacheOption.OnLoad;
-                image.DecodePixelWidth = 96;
-                image.UriSource = new Uri(path, UriKind.Absolute);
-                image.EndInit();
-                if (image.CanFreeze)
-                {
-                    image.Freeze();
-                }
-
-                return image;
-            }
-            catch
-            {
-                return null;
-            }
+            return LoadBitmapWithMaxDimension(path, 96);
         }
 
         private static BitmapSource LoadImageThumbnail(string path)
@@ -295,12 +402,58 @@ namespace GhostDesk
                 return null;
             }
 
+            return LoadBitmapWithMaxDimension(path, 96);
+        }
+
+        internal static BitmapSource LoadBitmapWithMaxDimension(string path, int maxDimension)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path) || maxDimension <= 0)
+            {
+                return null;
+            }
+
             try
             {
+                string extension = Path.GetExtension(path).ToLowerInvariant();
+                int pixelWidth = 0;
+                int pixelHeight = 0;
+
+                if (extension != ".ico")
+                {
+                    using (FileStream probeStream = new FileStream(
+                        path,
+                        FileMode.Open,
+                        FileAccess.Read,
+                        FileShare.ReadWrite | FileShare.Delete))
+                    {
+                        BitmapDecoder decoder = BitmapDecoder.Create(
+                            probeStream,
+                            BitmapCreateOptions.DelayCreation,
+                            BitmapCacheOption.None);
+                        if (decoder.Frames.Count > 0)
+                        {
+                            pixelWidth = decoder.Frames[0].PixelWidth;
+                            pixelHeight = decoder.Frames[0].PixelHeight;
+                        }
+                    }
+                }
+
                 BitmapImage image = new BitmapImage();
                 image.BeginInit();
                 image.CacheOption = BitmapCacheOption.OnLoad;
-                image.DecodePixelWidth = 96;
+                if (extension == ".ico")
+                {
+                    image.DecodePixelWidth = maxDimension;
+                }
+                else if (pixelHeight > pixelWidth && pixelHeight > maxDimension)
+                {
+                    image.DecodePixelHeight = maxDimension;
+                }
+                else if (pixelWidth > maxDimension || (pixelWidth == 0 && pixelHeight == 0))
+                {
+                    image.DecodePixelWidth = maxDimension;
+                }
+
                 image.UriSource = new Uri(path, UriKind.Absolute);
                 image.EndInit();
                 if (image.CanFreeze)
@@ -324,11 +477,15 @@ namespace GhostDesk
                 return null;
             }
 
+            NativeMethods.IShellItemImageFactory factory = null;
             try
             {
                 Guid factoryGuid = new Guid("BCC18B79-BA16-442F-80C4-8A59C30C463B");
-                NativeMethods.IShellItemImageFactory factory;
                 NativeMethods.SHCreateItemFromParsingName(path, IntPtr.Zero, ref factoryGuid, out factory);
+                if (factory == null)
+                {
+                    return null;
+                }
 
                 IntPtr hBitmap;
                 factory.GetImage(
@@ -358,13 +515,23 @@ namespace GhostDesk
                 }
                 finally
                 {
-                    NativeMethods.DeleteObject(hBitmap);
+                    if (hBitmap != IntPtr.Zero)
+                    {
+                        NativeMethods.DeleteObject(hBitmap);
+                    }
                 }
             }
             catch (Exception ex)
             {
                 Diag("  shell-item EX " + path + " :: " + ex.GetType().Name + " " + ex.Message);
                 return null;
+            }
+            finally
+            {
+                if (factory != null && Marshal.IsComObject(factory))
+                {
+                    Marshal.ReleaseComObject(factory);
+                }
             }
         }
 
@@ -455,11 +622,16 @@ namespace GhostDesk
             IntPtr hBitmap = bitmap.GetHbitmap();
             try
             {
-                return Imaging.CreateBitmapSourceFromHBitmap(
+                BitmapSource result = Imaging.CreateBitmapSourceFromHBitmap(
                     hBitmap,
                     IntPtr.Zero,
                     Int32Rect.Empty,
                     BitmapSizeOptions.FromWidthAndHeight(48, 48));
+                if (result.CanFreeze)
+                {
+                    result.Freeze();
+                }
+                return result;
             }
             finally
             {

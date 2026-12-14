@@ -2,19 +2,26 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Windows.Threading;
+using Microsoft.Win32;
 
 namespace GhostDesk
 {
     internal sealed class ScheduledTaskRunner : IDisposable
     {
-        private static readonly TimeSpan CheckInterval = TimeSpan.FromMilliseconds(500);
+        private static readonly TimeSpan MinWakeDelay = TimeSpan.FromMilliseconds(250);
+        private static readonly TimeSpan MaxWakeDelay = TimeSpan.FromMinutes(5);
+        private static readonly TimeSpan ImmediateWakeDelay = TimeSpan.FromMilliseconds(500);
         private static readonly TimeSpan TriggerGrace = TimeSpan.FromMinutes(2);
 
         private readonly AppConfig _config;
         private readonly Func<ScheduledTaskConfig, bool> _runTask;
         private readonly Dictionary<string, PendingTask> _pendingTasks;
+        private Dispatcher _dispatcher;
         private DispatcherTimer _timer;
         private bool _checking;
+        private bool _systemEventsHooked;
+
+        public event Action TasksChanged;
 
         private sealed class PendingTask
         {
@@ -40,11 +47,81 @@ namespace GhostDesk
                 return;
             }
 
-            _timer = new DispatcherTimer(DispatcherPriority.Send);
-            _timer.Interval = CheckInterval;
+            _dispatcher = Dispatcher.CurrentDispatcher;
+            _timer = new DispatcherTimer(DispatcherPriority.Background, _dispatcher);
+            _timer.Interval = MaxWakeDelay;
             _timer.Tick += Timer_Tick;
-            _timer.Start();
+            HookSystemEvents();
             CheckTasks();
+        }
+
+        private void HookSystemEvents()
+        {
+            if (_systemEventsHooked)
+            {
+                return;
+            }
+
+            try
+            {
+                SystemEvents.TimeChanged += SystemEvents_TimeChanged;
+                SystemEvents.PowerModeChanged += SystemEvents_PowerModeChanged;
+                _systemEventsHooked = true;
+            }
+            catch
+            {
+            }
+        }
+
+        private void UnhookSystemEvents()
+        {
+            if (!_systemEventsHooked)
+            {
+                return;
+            }
+
+            _systemEventsHooked = false;
+            try
+            {
+                SystemEvents.TimeChanged -= SystemEvents_TimeChanged;
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                SystemEvents.PowerModeChanged -= SystemEvents_PowerModeChanged;
+            }
+            catch
+            {
+            }
+        }
+
+        private void SystemEvents_TimeChanged(object sender, EventArgs e)
+        {
+            DispatchCheckNow();
+        }
+
+        private void SystemEvents_PowerModeChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            if (e != null && e.Mode == PowerModes.Resume)
+            {
+                DispatchCheckNow();
+            }
+        }
+
+        private void DispatchCheckNow()
+        {
+            Dispatcher dispatcher = _dispatcher;
+            if (dispatcher == null || dispatcher.HasShutdownStarted)
+            {
+                return;
+            }
+
+            dispatcher.BeginInvoke(
+                DispatcherPriority.Background,
+                new Action(CheckNow));
         }
 
         public void CheckNow()
@@ -55,6 +132,25 @@ namespace GhostDesk
         private void Timer_Tick(object sender, EventArgs e)
         {
             CheckTasks();
+        }
+
+        private void RescheduleTimer()
+        {
+            if (_timer == null)
+            {
+                return;
+            }
+
+            TimeSpan? nextDelay = ComputeNextWakeDelay(_config, DateTime.Now, TriggerGrace);
+            if (!nextDelay.HasValue)
+            {
+                _timer.Stop();
+                return;
+            }
+
+            _timer.Stop();
+            _timer.Interval = nextDelay.Value;
+            _timer.Start();
         }
 
         private void CheckTasks()
@@ -136,6 +232,7 @@ namespace GhostDesk
             finally
             {
                 _checking = false;
+                RescheduleTimer();
             }
         }
 
@@ -208,6 +305,7 @@ namespace GhostDesk
             _pendingTasks.Remove(taskId);
             pending.Window = null;
             ExecuteOccurrence(pending.Task, pending.OccurrenceUtc);
+            RescheduleTimer();
         }
 
         private void CancelPending(PendingTask pending)
@@ -228,6 +326,7 @@ namespace GhostDesk
             _pendingTasks.Remove(taskId);
             pending.Window = null;
             RecordAttempt(pending.Task, pending.OccurrenceUtc);
+            RescheduleTimer();
         }
 
         private void ExecuteOccurrence(
@@ -268,6 +367,11 @@ namespace GhostDesk
             }
 
             ConfigStore.Save(_config);
+            Action handler = TasksChanged;
+            if (handler != null)
+            {
+                handler();
+            }
         }
 
         private void ClosePending(PendingTask pending)
@@ -298,9 +402,76 @@ namespace GhostDesk
             return seconds;
         }
 
-        internal static DateTime GetDueOccurrence(
-            ScheduledTaskConfig task,
+        internal static TimeSpan? ComputeNextWakeDelay(
+            AppConfig config,
             DateTime nowLocal,
+            TimeSpan grace)
+        {
+            if (config == null || config.ScheduledTasks == null || config.ScheduledTasks.Count == 0)
+            {
+                return null;
+            }
+
+            DateTime nowUtc = nowLocal.ToUniversalTime();
+            TimeSpan earliest = TimeSpan.MaxValue;
+            bool found = false;
+
+            for (int index = 0; index < config.ScheduledTasks.Count; index++)
+            {
+                ScheduledTaskConfig task = config.ScheduledTasks[index];
+                DateTime candidateUtc = GetNextCandidateUtc(task, nowUtc, grace);
+                if (candidateUtc == DateTime.MinValue)
+                {
+                    continue;
+                }
+
+                if (string.Equals(task.ScheduleMode, ScheduledTaskConfig.ModeOnce, StringComparison.Ordinal) &&
+                    nowUtc > candidateUtc.Add(grace))
+                {
+                    continue;
+                }
+
+                int countdownSeconds = GetEffectiveCountdownSeconds(task);
+                DateTime reminderUtc = candidateUtc.AddSeconds(-countdownSeconds);
+                TimeSpan delay = reminderUtc - nowUtc;
+                if (!found || delay < earliest)
+                {
+                    earliest = delay;
+                    found = true;
+                }
+            }
+
+            if (!found)
+            {
+                return null;
+            }
+
+            if (earliest <= TimeSpan.Zero)
+            {
+                return ImmediateWakeDelay;
+            }
+
+            if (earliest.TotalSeconds < 10.0)
+            {
+                earliest = earliest.Add(TimeSpan.FromMilliseconds(50));
+            }
+
+            if (earliest < MinWakeDelay)
+            {
+                return MinWakeDelay;
+            }
+
+            if (earliest > MaxWakeDelay)
+            {
+                return MaxWakeDelay;
+            }
+
+            return earliest;
+        }
+
+        private static DateTime GetNextCandidateUtc(
+            ScheduledTaskConfig task,
+            DateTime nowUtc,
             TimeSpan grace)
         {
             if (task == null || !task.Enabled)
@@ -323,9 +494,7 @@ namespace GhostDesk
                 return DateTime.MinValue;
             }
 
-            DateTime nowUtc = nowLocal.ToUniversalTime();
             DateTime lastRunUtc = ParseUtc(task.LastRunUtc);
-            int countdownSeconds = GetEffectiveCountdownSeconds(task);
             DateTime graceStartUtc = nowUtc.Subtract(grace);
             DateTime candidateUtc;
 
@@ -339,8 +508,10 @@ namespace GhostDesk
                 {
                     return DateTime.MinValue;
                 }
+                return candidateUtc;
             }
-            else if (string.Equals(
+
+            if (string.Equals(
                     task.ScheduleMode,
                     ScheduledTaskConfig.ModeInterval,
                     StringComparison.Ordinal))
@@ -358,23 +529,47 @@ namespace GhostDesk
                     long steps = (missingTicks + intervalTicks - 1) / intervalTicks;
                     candidateUtc = candidateUtc.AddTicks(steps * intervalTicks);
                 }
-            }
-            else
-            {
-                TimeSpan period = string.Equals(
-                    task.ScheduleMode,
-                    ScheduledTaskConfig.ModeWeekly,
-                    StringComparison.Ordinal)
-                    ? TimeSpan.FromDays(7)
-                    : TimeSpan.FromDays(1);
-                candidateUtc = GetPeriodicCandidate(
-                    firstRunUtc,
-                    lastRunUtc,
-                    nowUtc,
-                    graceStartUtc,
-                    period);
+
+                if (lastRunUtc >= candidateUtc)
+                {
+                    candidateUtc = candidateUtc.Add(interval);
+                }
+
+                return candidateUtc;
             }
 
+            TimeSpan period = string.Equals(
+                task.ScheduleMode,
+                ScheduledTaskConfig.ModeWeekly,
+                StringComparison.Ordinal)
+                ? TimeSpan.FromDays(7)
+                : TimeSpan.FromDays(1);
+            return GetPeriodicCandidate(
+                firstRunUtc,
+                lastRunUtc,
+                nowUtc,
+                graceStartUtc,
+                period);
+        }
+
+        internal static DateTime GetDueOccurrence(
+            ScheduledTaskConfig task,
+            DateTime nowLocal,
+            TimeSpan grace)
+        {
+            if (task == null || !task.Enabled)
+            {
+                return DateTime.MinValue;
+            }
+
+            DateTime nowUtc = nowLocal.ToUniversalTime();
+            DateTime candidateUtc = GetNextCandidateUtc(task, nowUtc, grace);
+            if (candidateUtc == DateTime.MinValue)
+            {
+                return DateTime.MinValue;
+            }
+
+            int countdownSeconds = GetEffectiveCountdownSeconds(task);
             DateTime occurrenceReminderUtc =
                 candidateUtc.AddSeconds(-countdownSeconds);
             if (nowUtc < occurrenceReminderUtc || nowUtc > candidateUtc.Add(grace))
@@ -382,6 +577,7 @@ namespace GhostDesk
                 return DateTime.MinValue;
             }
 
+            DateTime lastRunUtc = ParseUtc(task.LastRunUtc);
             if (lastRunUtc >= candidateUtc)
             {
                 return DateTime.MinValue;
@@ -531,6 +727,7 @@ namespace GhostDesk
                 task.ScheduleMode,
                 task.Time,
                 task.DayOfWeek,
+                task.OnceDate,
                 reference);
         }
 
@@ -551,6 +748,7 @@ namespace GhostDesk
 
         public void Dispose()
         {
+            UnhookSystemEvents();
             if (_timer != null)
             {
                 _timer.Stop();
@@ -563,6 +761,7 @@ namespace GhostDesk
                 ClosePending(pair.Value);
             }
             _pendingTasks.Clear();
+            _dispatcher = null;
         }
     }
 }

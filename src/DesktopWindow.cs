@@ -50,7 +50,8 @@ namespace GhostDesk
         private const double RegionGap = 8.0;
         private const double FastTimerMilliseconds = 16.0;
         private const double IdleTimerMilliseconds = 200.0;
-        private const double ProcessNameCacheTtlSeconds = 0.5;
+        private const double ProcessNameCacheTtlSeconds = 10.0;
+        private static readonly uint CurrentProcessId = (uint)Process.GetCurrentProcess().Id;
         private readonly List<RegionControl> _movingGroup = new List<RegionControl>();
         private RegionControl _primaryMovingRegion;
         private Point _lastGroupPrimaryPosition;
@@ -58,6 +59,20 @@ namespace GhostDesk
         private DateTime _lastDebugLogUtc = DateTime.MinValue;
         private readonly Dictionary<uint, ProcessNameCacheEntry> _processNameCache =
             new Dictionary<uint, ProcessNameCacheEntry>();
+        private readonly StringBuilder _classNameBuilder = new StringBuilder(256);
+        private readonly StringBuilder _titleBuilder = new StringBuilder(256);
+        private readonly StringBuilder _processPathBuilder = new StringBuilder(512);
+        private NativeMethods.WinEventDelegate _winEventDelegate;
+        private IntPtr _foregroundHook = IntPtr.Zero;
+        private IntPtr _minimizeHook = IntPtr.Zero;
+        private IntPtr _cachedForegroundHwnd = IntPtr.Zero;
+        private bool _cachedForegroundFullscreen;
+        private bool _cachedForegroundIgnored;
+        private bool _fullscreenDirty = true;
+        private DateTime _lastFullscreenRectCheckUtc = DateTime.MinValue;
+        private bool _overlayRaised;
+        private Rect _lastWorkArea = Rect.Empty;
+        private bool _layoutRefreshPending;
         public event Action ConfigChanged;
         public event Action<string> LaunchRequested;
         public event Action<bool> PausedChanged;
@@ -1814,6 +1829,31 @@ namespace GhostDesk
                 _timer.Stop();
                 _timer = null;
             }
+            if (_layerRestoreTimer != null)
+            {
+                _layerRestoreTimer.Stop();
+                _layerRestoreTimer = null;
+            }
+            if (_foregroundHook != IntPtr.Zero)
+            {
+                NativeMethods.UnhookWinEvent(_foregroundHook);
+                _foregroundHook = IntPtr.Zero;
+            }
+            if (_minimizeHook != IntPtr.Zero)
+            {
+                NativeMethods.UnhookWinEvent(_minimizeHook);
+                _minimizeHook = IntPtr.Zero;
+            }
+            _winEventDelegate = null;
+            if (_source != null)
+            {
+                _source.RemoveHook(WndProc);
+                _source = null;
+            }
+            if (GlassTheme.ContextMenuVisibilityChanged == (Action<bool>)HandleContextMenuVisibility)
+            {
+                GlassTheme.ContextMenuVisibilityChanged = null;
+            }
             base.OnClosed(e);
         }
 
@@ -1836,6 +1876,7 @@ namespace GhostDesk
         private void ApplyDesktopAreaBounds()
         {
             Rect workArea = SystemParameters.WorkArea;
+            _lastWorkArea = workArea;
             double height = workArea.Height;
 
             Left = workArea.Left;
@@ -1847,6 +1888,12 @@ namespace GhostDesk
             {
                 _dragLayer.Width = Width;
                 _dragLayer.Height = Height;
+            }
+
+            if (_guideLayer != null)
+            {
+                _guideLayer.Width = Width;
+                _guideLayer.Height = Height;
             }
 
             if (_root != null)
@@ -1943,6 +1990,48 @@ namespace GhostDesk
 
             _activateMsgId = NativeMethods.RegisterWindowMessage(
                 "GhostDesk_Activate_20261016");
+
+            InstallWinEventHooks();
+        }
+
+        private void InstallWinEventHooks()
+        {
+            if (_winEventDelegate != null)
+            {
+                return;
+            }
+
+            _winEventDelegate = OnWinEvent;
+            uint flags = NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS;
+            _foregroundHook = NativeMethods.SetWinEventHook(
+                NativeMethods.EVENT_SYSTEM_FOREGROUND,
+                NativeMethods.EVENT_SYSTEM_FOREGROUND,
+                IntPtr.Zero,
+                _winEventDelegate,
+                0,
+                0,
+                flags);
+            _minimizeHook = NativeMethods.SetWinEventHook(
+                NativeMethods.EVENT_SYSTEM_MINIMIZESTART,
+                NativeMethods.EVENT_SYSTEM_MINIMIZEEND,
+                IntPtr.Zero,
+                _winEventDelegate,
+                0,
+                0,
+                flags);
+        }
+
+        private void OnWinEvent(
+            IntPtr hWinEventHook,
+            uint eventType,
+            IntPtr hwnd,
+            int idObject,
+            int idChild,
+            uint dwEventThread,
+            uint dwmsEventTime)
+        {
+            _fullscreenDirty = true;
+            _cachedForegroundHwnd = IntPtr.Zero;
         }
 
         private void UpdateInputTransparency()
@@ -2013,11 +2102,22 @@ namespace GhostDesk
                 return IntPtr.Zero;
             }
 
-            if (msg == NativeMethods.WM_SETTINGCHANGE || msg == NativeMethods.WM_DISPLAYCHANGE)
+            if (msg == NativeMethods.WM_DISPLAYCHANGE ||
+                (msg == NativeMethods.WM_SETTINGCHANGE &&
+                 (wParam == new IntPtr(NativeMethods.SPI_SETWORKAREA) ||
+                  SystemParameters.WorkArea != _lastWorkArea)))
             {
-                Dispatcher.BeginInvoke(
-                    DispatcherPriority.Background,
-                    new Action(delegate { RefreshDesktopLayout(); }));
+                if (!_layoutRefreshPending)
+                {
+                    _layoutRefreshPending = true;
+                    Dispatcher.BeginInvoke(
+                        DispatcherPriority.Background,
+                        new Action(delegate
+                        {
+                            _layoutRefreshPending = false;
+                            RefreshDesktopLayout();
+                        }));
+                }
             }
 
             if (msg != NativeMethods.WM_NCHITTEST)
@@ -2084,22 +2184,67 @@ namespace GhostDesk
                 return cached.Name;
             }
 
-            string processName = "";
-            try
+            if (_processNameCache.Count > 64)
             {
-                processName = Process.GetProcessById((int)processId).ProcessName;
-            }
-            catch
-            {
-                // 进程可能已退出或无权读取，缓存空值即可。
+                List<uint> expired = new List<uint>();
+                foreach (KeyValuePair<uint, ProcessNameCacheEntry> pair in _processNameCache)
+                {
+                    if (pair.Value == null || (nowUtc - pair.Value.CheckedAtUtc).TotalSeconds >= 30.0)
+                    {
+                        expired.Add(pair.Key);
+                    }
+                }
+                for (int i = 0; i < expired.Count; i++)
+                {
+                    _processNameCache.Remove(expired[i]);
+                }
             }
 
+            string processName = QueryProcessNameNative(processId);
             _processNameCache[processId] = new ProcessNameCacheEntry
             {
                 Name = processName,
                 CheckedAtUtc = nowUtc
             };
             return processName;
+        }
+
+        private string QueryProcessNameNative(uint processId)
+        {
+            IntPtr hProcess = IntPtr.Zero;
+            try
+            {
+                hProcess = NativeMethods.OpenProcess(
+                    NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION,
+                    false,
+                    processId);
+                if (hProcess == IntPtr.Zero)
+                {
+                    return "";
+                }
+
+                _processPathBuilder.Length = 0;
+                uint size = (uint)_processPathBuilder.Capacity;
+                if (!NativeMethods.QueryFullProcessImageName(hProcess, 0, _processPathBuilder, ref size) ||
+                    size == 0)
+                {
+                    return "";
+                }
+
+                string fullPath = _processPathBuilder.ToString(0, (int)size);
+                return System.IO.Path.GetFileNameWithoutExtension(fullPath) ?? "";
+            }
+            catch
+            {
+                return "";
+            }
+            finally
+            {
+                if (hProcess != IntPtr.Zero)
+                {
+                    NativeMethods.CloseHandle(hProcess);
+                }
+            }
         }
 
         private bool IsScreenshotCaptureWindow(IntPtr hwnd)
@@ -2109,9 +2254,9 @@ namespace GhostDesk
                 return false;
             }
 
-            StringBuilder classNameBuilder = new StringBuilder(256);
-            NativeMethods.GetClassName(hwnd, classNameBuilder, classNameBuilder.Capacity);
-            string windowClass = classNameBuilder.ToString();
+            _classNameBuilder.Length = 0;
+            NativeMethods.GetClassName(hwnd, _classNameBuilder, _classNameBuilder.Capacity);
+            string windowClass = _classNameBuilder.ToString();
             if (!string.IsNullOrWhiteSpace(windowClass))
             {
                 string normalizedClass = windowClass.ToLowerInvariant();
@@ -2125,10 +2270,9 @@ namespace GhostDesk
                 }
             }
 
-            string processName = "";
             uint processId;
             NativeMethods.GetWindowThreadProcessId(hwnd, out processId);
-            processName = GetCachedProcessName(processId);
+            string processName = GetCachedProcessName(processId);
 
             if (!string.IsNullOrWhiteSpace(processName))
             {
@@ -2144,9 +2288,9 @@ namespace GhostDesk
                 }
             }
 
-            StringBuilder titleBuilder = new StringBuilder(256);
-            NativeMethods.GetWindowText(hwnd, titleBuilder, titleBuilder.Capacity);
-            string title = titleBuilder.ToString();
+            _titleBuilder.Length = 0;
+            NativeMethods.GetWindowText(hwnd, _titleBuilder, _titleBuilder.Capacity);
+            string title = _titleBuilder.ToString();
             if (!string.IsNullOrWhiteSpace(title))
             {
                 string normalizedTitle = title.ToLowerInvariant();
@@ -2195,7 +2339,7 @@ namespace GhostDesk
 
             uint owner;
             NativeMethods.GetWindowThreadProcessId(foreground, out owner);
-            return owner == (uint)Process.GetCurrentProcess().Id;
+            return owner == CurrentProcessId;
         }
 
         /// <summary>鼠标是不是停在某个分区上（决定要不要把覆盖层留在最上层）。</summary>
@@ -2221,6 +2365,7 @@ namespace GhostDesk
                 return;
             }
 
+            _overlayRaised = false;
             NativeMethods.SetWindowPos(
                 _hwnd,
                 NativeMethods.HWND_NOTOPMOST,
@@ -2267,6 +2412,7 @@ namespace GhostDesk
             }
 
             _raiseSinceUtc = DateTime.UtcNow;
+            _overlayRaised = true;
 
             // 前台窗口属于别的进程时，HWND_TOP 会被前台锁定挡住，必须临时置顶才能压上去
             NativeMethods.SetWindowPos(
@@ -2604,6 +2750,8 @@ namespace GhostDesk
                 return;
             }
 
+            _overlayRaised = false;
+
             // 先取消置顶，再沉到最底层
             NativeMethods.SetWindowPos(
                 _hwnd,
@@ -2778,13 +2926,20 @@ namespace GhostDesk
 
         private void SetAllRegionsHidden(bool hidden, double fadeSeconds)
         {
+            bool anyChanged = false;
             foreach (RegionControl region in _regions)
             {
+                if (region.IsHidden != hidden)
+                {
+                    anyChanged = true;
+                }
                 region.SetHidden(hidden, fadeSeconds);
             }
 
             // 全部收起来后把覆盖层落回桌面层，避免透明窗口压在别的程序上
-            if (hidden && _interactionRegions.Count == 0 && _primaryMovingRegion == null)
+            bool needsBottom = anyChanged ||
+                (_overlayRaised && (_layerRestoreTimer == null || !_layerRestoreTimer.IsEnabled));
+            if (hidden && needsBottom && _interactionRegions.Count == 0 && _primaryMovingRegion == null)
             {
                 ScheduleOverlayBottom();
             }
@@ -2919,10 +3074,9 @@ namespace GhostDesk
                 return true;
             }
 
-            uint currentProcessId = (uint)Process.GetCurrentProcess().Id;
             uint processId;
             NativeMethods.GetWindowThreadProcessId(hwnd, out processId);
-            return processId == currentProcessId;
+            return processId == CurrentProcessId;
         }
 
         private void RegionInteractionChanged(RegionControl region, bool active)
@@ -2972,24 +3126,47 @@ namespace GhostDesk
 
         private bool IsForegroundFullscreen()
         {
-            return IsWindowFullscreen(NativeMethods.GetForegroundWindow());
-        }
+            IntPtr foreground = NativeMethods.GetForegroundWindow();
+            DateTime nowUtc = DateTime.UtcNow;
 
-        private bool IsWindowFullscreen(IntPtr foreground)
-        {
-            if (foreground == IntPtr.Zero || foreground == _hwnd)
+            if (!_fullscreenDirty && foreground == _cachedForegroundHwnd)
             {
-                return false;
+                if (_cachedForegroundIgnored)
+                {
+                    return false;
+                }
+
+                if ((nowUtc - _lastFullscreenRectCheckUtc).TotalMilliseconds < 400.0)
+                {
+                    return _cachedForegroundFullscreen;
+                }
+
+                _cachedForegroundFullscreen = CheckWindowFullscreenGeometry(foreground);
+                _lastFullscreenRectCheckUtc = nowUtc;
+                return _cachedForegroundFullscreen;
             }
 
-            if (!NativeMethods.IsWindowVisible(foreground) || NativeMethods.IsIconic(foreground))
+            bool ignored;
+            bool fullscreen = IsWindowFullscreen(foreground, out ignored);
+            _cachedForegroundHwnd = foreground;
+            _cachedForegroundIgnored = ignored;
+            _cachedForegroundFullscreen = fullscreen;
+            _fullscreenDirty = false;
+            _lastFullscreenRectCheckUtc = nowUtc;
+            return fullscreen;
+        }
+
+        private bool IsWindowFullscreen(IntPtr foreground, out bool ignored)
+        {
+            ignored = true;
+            if (foreground == IntPtr.Zero || foreground == _hwnd)
             {
                 return false;
             }
 
             uint processId;
             NativeMethods.GetWindowThreadProcessId(foreground, out processId);
-            if (processId == (uint)Process.GetCurrentProcess().Id)
+            if (processId == CurrentProcessId)
             {
                 return false;
             }
@@ -3000,9 +3177,9 @@ namespace GhostDesk
                 return false;
             }
 
-            StringBuilder className = new StringBuilder(256);
-            NativeMethods.GetClassName(foreground, className, className.Capacity);
-            string windowClass = className.ToString();
+            _classNameBuilder.Length = 0;
+            NativeMethods.GetClassName(foreground, _classNameBuilder, _classNameBuilder.Capacity);
+            string windowClass = _classNameBuilder.ToString();
             if (windowClass == "Progman" || windowClass == "WorkerW" ||
                 windowClass == "Shell_TrayWnd" || windowClass == "Shell_SecondaryTrayWnd" ||
                 windowClass == "XamlExplorerHostIslandWindow")
@@ -3011,6 +3188,19 @@ namespace GhostDesk
             }
 
             if (IsScreenshotCaptureWindow(foreground))
+            {
+                return false;
+            }
+
+            ignored = false;
+            return CheckWindowFullscreenGeometry(foreground);
+        }
+
+        private static bool CheckWindowFullscreenGeometry(IntPtr foreground)
+        {
+            if (foreground == IntPtr.Zero ||
+                !NativeMethods.IsWindowVisible(foreground) ||
+                NativeMethods.IsIconic(foreground))
             {
                 return false;
             }
@@ -3034,16 +3224,16 @@ namespace GhostDesk
             return (style & NativeMethods.WS_CAPTION) == 0;
         }
 
-        private static bool IsDesktopShellWindow(IntPtr hwnd)
+        private bool IsDesktopShellWindow(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero)
             {
                 return false;
             }
 
-            StringBuilder className = new StringBuilder(256);
-            NativeMethods.GetClassName(hwnd, className, className.Capacity);
-            string value = className.ToString();
+            _classNameBuilder.Length = 0;
+            NativeMethods.GetClassName(hwnd, _classNameBuilder, _classNameBuilder.Capacity);
+            string value = _classNameBuilder.ToString();
             return value == "Progman" || value == "WorkerW";
         }
 

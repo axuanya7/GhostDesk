@@ -19,6 +19,7 @@ namespace GhostDesk
         private NotifyIcon _tray;
         private Icon _trayIcon;
         private Bitmap _trayBitmap;
+        private IntPtr _fallbackTrayHIcon = IntPtr.Zero;
         private ToolStripMenuItem _addRegionMenu;
         private ToolStripMenuItem _pauseMenu;
         private ToolStripMenuItem _launchMenu;
@@ -76,6 +77,7 @@ namespace GhostDesk
             _desktop.Show();
 
             _scheduledTaskRunner = new ScheduledTaskRunner(_config, RunScheduledTask);
+            _scheduledTaskRunner.TasksChanged += HandleScheduledTasksChanged;
             _scheduledTaskRunner.Start();
 
             CreateTray();
@@ -94,6 +96,7 @@ namespace GhostDesk
             }
             CheckStorageHealth();
             StartUpdateCheck();
+            ScheduleWorkingSetTrim(10000);
         }
 
         private void CreateTray()
@@ -186,8 +189,36 @@ namespace GhostDesk
                 }
             }
 
-            IntPtr hIcon = _trayBitmap.GetHicon();
-            _trayIcon = Icon.FromHandle(hIcon);
+            _fallbackTrayHIcon = _trayBitmap.GetHicon();
+            _trayIcon = Icon.FromHandle(_fallbackTrayHIcon);
+        }
+
+        private void DisposeTray()
+        {
+            if (_tray != null)
+            {
+                _tray.Visible = false;
+                _tray.Dispose();
+                _tray = null;
+            }
+
+            if (_trayIcon != null)
+            {
+                _trayIcon.Dispose();
+                _trayIcon = null;
+            }
+
+            if (_fallbackTrayHIcon != IntPtr.Zero)
+            {
+                NativeMethods.DestroyIcon(_fallbackTrayHIcon);
+                _fallbackTrayHIcon = IntPtr.Zero;
+            }
+
+            if (_trayBitmap != null)
+            {
+                _trayBitmap.Dispose();
+                _trayBitmap = null;
+            }
         }
 
         private void AddRegion_Click(object sender, EventArgs e)
@@ -269,6 +300,30 @@ namespace GhostDesk
             });
         }
 
+        private static bool TryBeginInvokeUi(Action action)
+        {
+            if (action == null)
+            {
+                return false;
+            }
+
+            System.Windows.Application app = System.Windows.Application.Current;
+            if (app == null || app.Dispatcher == null || app.Dispatcher.HasShutdownStarted)
+            {
+                return false;
+            }
+
+            try
+            {
+                app.Dispatcher.BeginInvoke(action);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private void HandleUpdateCheckResult(UpdateCheckResult result, bool manual)
         {
             if (result == null)
@@ -276,7 +331,7 @@ namespace GhostDesk
                 return;
             }
 
-            System.Windows.Application.Current.Dispatcher.BeginInvoke(new Action(delegate
+            TryBeginInvokeUi(new Action(delegate
             {
                 _config.LastUpdateCheck = DateTime.Now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
                 SaveConfig();
@@ -358,7 +413,7 @@ namespace GhostDesk
 
                             if (string.IsNullOrEmpty(error))
                             {
-                                System.Windows.Application.Current.Dispatcher.BeginInvoke(
+                                TryBeginInvokeUi(
                                     new Action(delegate
                                     {
                                         // 自动更新后重启：不弹"是否恢复图标"
@@ -507,6 +562,7 @@ namespace GhostDesk
             {
                 _settingsWindow = null;
                 UpdateTrayForMode();
+                ScheduleWorkingSetTrim(2000);
             };
             _settingsWindow = window;
             window.Show();
@@ -536,13 +592,7 @@ namespace GhostDesk
             }
 
             DisposeScheduledTasks();
-
-            if (_tray != null)
-            {
-                _tray.Visible = false;
-                _tray.Dispose();
-                _tray = null;
-            }
+            DisposeTray();
 
             if (_desktop != null)
             {
@@ -595,18 +645,16 @@ namespace GhostDesk
                 }
 
                 StorageSafety.SetExplorerHidden(original);
-                _config.ShowHiddenFiles = false;
-                _config.ExplorerHiddenOriginal = null;
+                if (askRestoreIcons)
+                {
+                    _config.ShowHiddenFiles = false;
+                    _config.ExplorerHiddenOriginal = null;
+                }
             }
 
             SaveConfig();
             DisposeScheduledTasks();
-            if (_tray != null)
-            {
-                _tray.Visible = false;
-                _tray.Dispose();
-                _tray = null;
-            }
+            DisposeTray();
             if (_desktop != null)
             {
                 _desktop.Close();
@@ -691,8 +739,44 @@ namespace GhostDesk
                 return;
             }
 
+            _scheduledTaskRunner.TasksChanged -= HandleScheduledTasksChanged;
             _scheduledTaskRunner.Dispose();
             _scheduledTaskRunner = null;
+        }
+
+        private void HandleScheduledTasksChanged()
+        {
+            TryBeginInvokeUi(delegate
+            {
+                if (_settingsWindow != null)
+                {
+                    _settingsWindow.RefreshSchedulePage();
+                }
+            });
+        }
+
+        private static void ScheduleWorkingSetTrim(int delayMs)
+        {
+            System.Threading.Timer trimTimer = null;
+            trimTimer = new System.Threading.Timer(delegate
+            {
+                try
+                {
+                    if (trimTimer != null)
+                    {
+                        trimTimer.Dispose();
+                    }
+                    GC.Collect(2, GCCollectionMode.Optimized, false);
+                    GC.WaitForPendingFinalizers();
+                    NativeMethods.SetProcessWorkingSetSize(
+                        NativeMethods.GetCurrentProcess(),
+                        new IntPtr(-1),
+                        new IntPtr(-1));
+                }
+                catch
+                {
+                }
+            }, null, Math.Max(200, delayMs), Timeout.Infinite);
         }
 
         private bool RunScheduledTask(ScheduledTaskConfig task)
@@ -1073,9 +1157,12 @@ namespace GhostDesk
                     skipped + " 个。";
             }
 
-            System.Windows.Application.Current.Dispatcher.BeginInvoke(new Action(delegate
+            TryBeginInvokeUi(new Action(delegate
             {
-                _tray.ShowBalloonTip(2200, "GhostDesk 一键启动", message, ToolTipIcon.Info);
+                if (_tray != null)
+                {
+                    _tray.ShowBalloonTip(2200, "GhostDesk 一键启动", message, ToolTipIcon.Info);
+                }
             }));
         }
 

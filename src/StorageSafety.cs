@@ -756,9 +756,11 @@ namespace GhostDesk
                 return orphans;
             }
 
+            Dictionary<string, Entry> snapshot;
             lock (_lock)
             {
                 Load();
+                snapshot = new Dictionary<string, Entry>(_entries, StringComparer.OrdinalIgnoreCase);
             }
 
             try
@@ -773,7 +775,7 @@ namespace GhostDesk
                     }
 
                     Entry entry;
-                    if (!_entries.TryGetValue(path, out entry))
+                    if (!snapshot.TryGetValue(path, out entry))
                     {
                         entry = new Entry();
                         entry.StoredPath = path;
