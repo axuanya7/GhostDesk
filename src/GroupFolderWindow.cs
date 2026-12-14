@@ -291,7 +291,7 @@ namespace GhostDesk
             Grid body = new Grid();
             _itemsScroll = new ScrollViewer
             {
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Hidden,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 Padding = new Thickness(0),
                 Focusable = false
@@ -545,8 +545,8 @@ namespace GhostDesk
             int cols = Math.Max(2, Math.Min(4, count == 0 ? 2 : count));
             int rows = count <= 0 ? 1 : (int)Math.Ceiling(count / (double)cols);
             int visibleRows = Math.Max(1, Math.Min(3, rows));
-            Width = Math.Max(238, OuterShadowMargin * 2.0 + 18.0 + cols * 88.0);
-            Height = OuterShadowMargin * 2.0 + 14.0 + 36.0 + 8.0 + visibleRows * 100.0;
+            Width = Math.Max(244.0, OuterShadowMargin * 2.0 + 24.0 + cols * 88.0);
+            Height = OuterShadowMargin * 2.0 + 58.0 + visibleRows * 100.0;
         }
 
         private void GetDpiScale(out double dpiX, out double dpiY)
