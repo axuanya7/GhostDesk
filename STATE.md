@@ -1,17 +1,17 @@
 # STATE —— 唯一事实源
 
-最后更新：2026-12-15 01:57 by Antigravity/修复标题栏拖拽交接并新增悬停延迟设置
+最后更新：2026-12-15 02:04 by Antigravity/发布v1.6.0正式版
 
 > 规矩：动任何文件之前先读这份；要走的时候把这份补上。多个 Agent、多个会话同时开的时候，靠下面的「占用」和「会话登记」两张表不打架。
 
 ## 现在在做什么
 
-`v1.5.1` 正式版已发布，等用户自己点「检查更新」（遵循硬约束：**未覆盖本机 `bin\GhostDesk.exe`**）。本版在 `v1.5.0` 基础上包含：①分区内图标拖动换位全面优化（`5ff77b8`：固定格位坐标 `_dragSlotRects`、幽灵图标中心命中行分组 `FindDragSlotIndex`、8px 滞回防抖、未满末行右下留白归尾、目标槽虚线玻璃占位框、松手 150ms 平滑落位、12px 边缘防误触拖出容差与上下边缘自动滚动）；②修复 `assets\GhostDesk-square-preview.png` 上下 7px 纯黑边（922×922 裁切至 906×906 并重绘 185px 圆角抗锯齿 Alpha 遮罩），并以 `TileFlipXY` 重制 `assets\GhostDesk.ico` 全部 7 档分辨率帧（16..256），消除桌面图标顶部/底部黑边。commit `b992b95 Release GhostDesk v1.5.1`，tag `v1.5.1`，Release 上 `GhostDesk-Setup-1.5.1.exe`（2647992 B）与 `GhostDesk-v1.5.1-win-x64.zip`（464385 B）均已上传。
+`v1.6.0` 正式版已发布，等用户自己点「检查更新」（遵循硬约束：**未覆盖本机 `bin\GhostDesk.exe`**）。本版在 `v1.5.1` 基础上包含：①**分区内图标二次分类分组**（`327941d`..`200cb88`：拖拽图标叠加合成四宫格分组方格、右键新建/移入/重命名/自定义图标/解散/全部放回桌面、匹配父分区实时玻璃材质的 `GroupFolderWindow` 原地居中展开并虚化底层图标、隐藏右侧滚动条、鼠标移开即刻收起、拖出弹窗全程无激活穿透浮窗显示图标且仅剩 1 项自动还原为普通图标）；②**分组标题栏拖拽移动**（展开后按住弹窗顶部标题栏可直接拖动移动整个分组方格）；③**分组悬停展开延迟可调**（`AppConfig.GroupHoverOpenDelayMs`，默认 380ms，设置中心「隐身与交互」滑块支持 0~1500ms 实时调节）。commit `7f9c043 Release GhostDesk v1.6.0: 分区内图标二次分类分组与悬停延迟设置`，tag `v1.6.0`，Release 上 `GhostDesk-Setup-1.6.0.exe`（2658545 B）与 `GhostDesk-v1.6.0-win-x64.zip`（477080 B）均已上传。
 
 ## 下次从哪继续
 
-- 上次停在哪：`v1.5.1` 已发布（tag `v1.5.1`，commit `b992b95`），本机 `bin\GhostDesk.exe` 保持原样未覆盖，等用户自行点「检查更新」升级验收。
-- 下次先执行什么：等用户通过「检查更新」升到 `v1.5.1` 后验收：①分区内图标拖动换位真实桌面手感；②桌面与设置页软件图标顶部/底部无黑边效果（如 Windows 桌面仍显示旧缓存缩略图需重启资源管理器刷新图标缓存）。
+- 上次停在哪：`v1.6.0` 已发布（tag `v1.6.0`，commit `7f9c043`），本机 `bin\GhostDesk.exe` 保持原样未覆盖，等用户自行点「检查更新」升级验收。
+- 下次先执行什么：等用户通过「检查更新」升到 `v1.6.0` 后验收：①分区内图标二次分类分组（悬停原地展开、移开即收、拖出浮窗显示、仅剩 1 项自动还原）；②展开后按住顶部标题栏拖拽移动分组方格；③设置中心「隐身与交互」分组悬停展开延迟滑块。
 - 不预期换哪条路：不引入 `.csproj` / MSBuild，继续用 `build.ps1` 里的 `csc.exe` 单条命令编译；不把 `src` 拆成多项目；不改成「搬动用户文件」的收纳方式（见「已知的坑」第一条）；**不替用户升级他本机的运行版本**（他习惯了点「检查更新」自己装）。
 
 ## 占用（同一块地只许一个 Agent 会话动，改完就删这一整行）
@@ -25,6 +25,7 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 
 | 会话 | 管什么 | 最后活动 | 备注 |
 |---|---|---|---|
+| ~~Antigravity / 发布v1.6.0正式版（已收工）~~ | `src\AppInfo.cs`、`README.md`、`STATE.md` | 2026-12-15 02:04 | 版本 1.5.1→1.6.0、隔离打包并发布 v1.6.0 正式版（34项回归测试通过） |
 | ~~Antigravity / 修复标题栏拖拽交接并新增悬停延迟设置（已收工）~~ | `src\AppConfig.cs`、`DesktopWindow.cs`、`RegionControl.cs`、`SettingsWindow.cs`、`STATE.md` | 2026-12-15 01:57 | 修复标题栏拖拽交接坐标失真与悬停闪框 + 设置页新增分组悬停展开延迟滑块（34+20测试通过） |
 | ~~Antigravity / 分组支持标题栏拖拽移动与悬停防误触（已收工）~~ | `src\GroupFolderWindow.cs`、`src\RegionControl.cs`、`STATE.md` | 2026-12-15 01:51 | 弹窗标题栏拖拽交接移动分组 + 悬停展开调至380ms（0警告，34+17测试通过） |
 | ~~Antigravity / 分组弹窗隐形滚动条与宽高修正（已收工）~~ | `src\GroupFolderWindow.cs`、`STATE.md` | 2026-12-15 01:48 | 隐藏右侧滚动条+修正宽高+统一单份测试版（34+17测试通过） |
@@ -50,6 +51,8 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 ## 最近改动
 
 > 每条格式：〔时间〕Agent/会话 做了什么 → 结论落在 路径。历史条目按原样保留，不追溯。
+
+- 〔2026-12-15 02:04〕Antigravity/发布v1.6.0正式版 打包发布 `v1.6.0` 正式版：版本 `1.5.1→1.6.0`、`README.md` 补充二次分类分组说明并同步两条下载链接；在 `%TEMP%` 隔离副本编译并运行 `StorageLifecycleTests.exe`（34 passed, 0 failed），构建 `GhostDesk-Setup-1.6.0.exe`（2658545 B）与 `GhostDesk-v1.6.0-win-x64.zip`（477080 B）（未触碰本机 `bin\GhostDesk.exe`）；commit `7f9c043`、tag `v1.6.0` 推送 `origin` 并发布 GitHub Release → 结论落在 `src\AppInfo.cs`、`README.md`、`STATE.md`。
 
 - 〔2026-12-15 01:57〕Antigravity/修复标题栏拖拽交接并新增悬停延迟设置 修复分组标题栏拖拽交接异常并开放悬停延迟设置：①定位 `StartGroupDragFromPopup` 怪异根因：`CloseOpenGroupWindow()` 触发 `popup.Closed` 同步执行 `RefreshItems()` 销毁了已布局控件导致 `BeginInternalDrag` 采样到 `(0,0)`；新增 `_suppressRefreshOnGroupClose` 在拖拽交接关闭期间跳过重建，同时将抓取偏移锚定 `(w*0.5, h*0.35)` 并立刻 `UpdateDragPointer`，且在 `DesktopItemControl.Control_MouseEnter` 中过滤拖动期间对兄弟图标的悬停高亮闪框；②`AppConfig` 新增 `GroupHoverOpenDelayMs`（`int?`，默认 380、范围 0..1500 ms，注意未复用上限 100 的 `FormatInt`），`SettingsWindow`「隐身与交互」页新增「分组悬停展开延迟」滑块即时落盘并通过 `DesktopWindow.ApplyGroupHoverOpenDelay()` 实时生效；34 项回归 + 20 项分组专项全通过，同步刷新 `.testdata\drag-preview\GhostDesk-DragTest.exe` 与 `.testdata\ui-preview\GhostDesk-FullTest.exe`（未触碰 `bin\GhostDesk.exe`） → 结论落在 `src\AppConfig.cs`、`src\DesktopWindow.cs`、`src\RegionControl.cs`、`src\SettingsWindow.cs`、`STATE.md`。
 
