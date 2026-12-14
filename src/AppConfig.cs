@@ -11,6 +11,8 @@ namespace GhostDesk
     [DataContract]
     public class DesktopItem
     {
+        public const string TypeGroup = "group";
+
         [DataMember]
         public string Type { get; set; }
 
@@ -37,6 +39,59 @@ namespace GhostDesk
 
         [DataMember]
         public bool? HiddenBeforeGhostDesk { get; set; }
+
+        [DataMember]
+        public List<DesktopItem> Children { get; set; }
+
+        public bool IsGroup
+        {
+            get { return string.Equals(Type, TypeGroup, StringComparison.OrdinalIgnoreCase); }
+        }
+
+        public List<DesktopItem> EnsureChildren()
+        {
+            if (Children == null)
+            {
+                Children = new List<DesktopItem>();
+            }
+            return Children;
+        }
+
+        public static IEnumerable<DesktopItem> EnumerateLeafItems(IEnumerable<DesktopItem> items)
+        {
+            if (items == null)
+            {
+                yield break;
+            }
+
+            foreach (DesktopItem item in items)
+            {
+                if (item == null)
+                {
+                    continue;
+                }
+
+                if (item.IsGroup)
+                {
+                    if (item.Children == null)
+                    {
+                        continue;
+                    }
+
+                    foreach (DesktopItem child in item.Children)
+                    {
+                        if (child != null && !child.IsGroup)
+                        {
+                            yield return child;
+                        }
+                    }
+                }
+                else
+                {
+                    yield return item;
+                }
+            }
+        }
     }
 
     [DataContract]
@@ -200,6 +255,39 @@ namespace GhostDesk
         public bool HasValidLaunchItems()
         {
             return GetValidLaunchItemCount() > 0;
+        }
+
+        public int CountLeafItems()
+        {
+            int count = 0;
+            foreach (DesktopItem item in DesktopItem.EnumerateLeafItems(Items))
+            {
+                if (item != null)
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+
+        public int CountGroups()
+        {
+            if (Items == null)
+            {
+                return 0;
+            }
+
+            int count = 0;
+            foreach (DesktopItem item in Items)
+            {
+                if (item != null && item.IsGroup)
+                {
+                    count++;
+                }
+            }
+
+            return count;
         }
     }
 
@@ -658,21 +746,7 @@ namespace GhostDesk
                         DesktopItem[] itemsSnapshot = region.Items.ToArray();
                         for (int j = 0; j < itemsSnapshot.Length; j++)
                         {
-                            DesktopItem item = itemsSnapshot[j];
-                            sb.Append("        { \"Type\": \"" + Escape(item.Type) + "\", ");
-                            sb.Append("\"Path\": \"" + Escape(item.Path) + "\", ");
-                            sb.Append("\"OriginalPath\": \"" + Escape(item.OriginalPath) + "\", ");
-                            sb.Append("\"Name\": \"" + Escape(item.Name) + "\", ");
-                            sb.Append("\"Aliases\": \"" + Escape(item.Aliases) + "\", ");
-                            sb.Append("\"IconPath\": \"" + Escape(item.IconPath) + "\", ");
-                            sb.Append("\"ExternalReference\": " + (item.ExternalReference ? "true" : "false") + ", ");
-                            sb.Append("\"HiddenByGhostDesk\": " + (item.HiddenByGhostDesk ? "true" : "false") + ", ");
-                            sb.Append("\"HiddenBeforeGhostDesk\": " + FormatNullableBool(item.HiddenBeforeGhostDesk) + " }");
-                            if (j < itemsSnapshot.Length - 1)
-                            {
-                                sb.Append(",");
-                            }
-                            sb.AppendLine();
+                            AppendDesktopItemJson(sb, itemsSnapshot[j], "        ", j < itemsSnapshot.Length - 1);
                         }
 
                         sb.AppendLine("      ],");
@@ -681,21 +755,7 @@ namespace GhostDesk
                         DesktopItem[] launchSnapshot = region.LaunchItems.ToArray();
                         for (int j = 0; j < launchSnapshot.Length; j++)
                         {
-                            DesktopItem item = launchSnapshot[j];
-                            sb.Append("        { \"Type\": \"" + Escape(item.Type) + "\", ");
-                            sb.Append("\"Path\": \"" + Escape(item.Path) + "\", ");
-                            sb.Append("\"OriginalPath\": \"" + Escape(item.OriginalPath) + "\", ");
-                            sb.Append("\"Name\": \"" + Escape(item.Name) + "\", ");
-                            sb.Append("\"Aliases\": \"" + Escape(item.Aliases) + "\", ");
-                            sb.Append("\"IconPath\": \"" + Escape(item.IconPath) + "\", ");
-                            sb.Append("\"ExternalReference\": " + (item.ExternalReference ? "true" : "false") + ", ");
-                            sb.Append("\"HiddenByGhostDesk\": " + (item.HiddenByGhostDesk ? "true" : "false") + ", ");
-                            sb.Append("\"HiddenBeforeGhostDesk\": " + FormatNullableBool(item.HiddenBeforeGhostDesk) + " }");
-                            if (j < launchSnapshot.Length - 1)
-                            {
-                                sb.Append(",");
-                            }
-                            sb.AppendLine();
+                            AppendDesktopItemJson(sb, launchSnapshot[j], "        ", j < launchSnapshot.Length - 1);
                         }
 
                         sb.AppendLine("      ]");
@@ -722,6 +782,50 @@ namespace GhostDesk
                 LastSaveError = ex;
                 return false;
             }
+        }
+
+        private static void AppendDesktopItemJson(
+            StringBuilder sb,
+            DesktopItem item,
+            string indent,
+            bool trailingComma)
+        {
+            if (item == null)
+            {
+                return;
+            }
+
+            sb.Append(indent + "{ \"Type\": \"" + Escape(item.Type) + "\", ");
+            sb.Append("\"Path\": \"" + Escape(item.Path) + "\", ");
+            sb.Append("\"OriginalPath\": \"" + Escape(item.OriginalPath) + "\", ");
+            sb.Append("\"Name\": \"" + Escape(item.Name) + "\", ");
+            sb.Append("\"Aliases\": \"" + Escape(item.Aliases) + "\", ");
+            sb.Append("\"IconPath\": \"" + Escape(item.IconPath) + "\", ");
+            sb.Append("\"ExternalReference\": " + (item.ExternalReference ? "true" : "false") + ", ");
+            sb.Append("\"HiddenByGhostDesk\": " + (item.HiddenByGhostDesk ? "true" : "false") + ", ");
+            sb.Append("\"HiddenBeforeGhostDesk\": " + FormatNullableBool(item.HiddenBeforeGhostDesk));
+            if (item.IsGroup)
+            {
+                DesktopItem[] children = item.Children != null
+                    ? item.Children.ToArray()
+                    : new DesktopItem[0];
+                sb.AppendLine(", \"Children\": [");
+                for (int i = 0; i < children.Length; i++)
+                {
+                    AppendDesktopItemJson(sb, children[i], indent + "  ", i < children.Length - 1);
+                }
+                sb.Append(indent + "] }");
+            }
+            else
+            {
+                sb.Append(" }");
+            }
+
+            if (trailingComma)
+            {
+                sb.Append(",");
+            }
+            sb.AppendLine();
         }
 
         private static void AtomicWrite(string path, string content)
@@ -1406,50 +1510,12 @@ namespace GhostDesk
 
                 foreach (DesktopItem item in region.Items)
                 {
-                    if (item == null)
-                    {
-                        continue;
-                    }
-
-                    if (item.Aliases == null)
-                    {
-                        item.Aliases = "";
-                    }
-
-                    if (item.IconPath == null)
-                    {
-                        item.IconPath = "";
-                    }
-
-                    if (item.OriginalPath == null)
-                    {
-                        item.OriginalPath = "";
-                        configurationMigrated = true;
-                    }
+                    NormalizeDesktopItem(item, ref configurationMigrated);
                 }
 
                 foreach (DesktopItem item in region.LaunchItems)
                 {
-                    if (item == null)
-                    {
-                        continue;
-                    }
-
-                    if (item.Aliases == null)
-                    {
-                        item.Aliases = "";
-                    }
-
-                    if (item.IconPath == null)
-                    {
-                        item.IconPath = "";
-                    }
-
-                    if (item.OriginalPath == null)
-                    {
-                        item.OriginalPath = "";
-                        configurationMigrated = true;
-                    }
+                    NormalizeDesktopItem(item, ref configurationMigrated);
                 }
             }
 
@@ -1462,6 +1528,84 @@ namespace GhostDesk
             }
 
             return configurationMigrated;
+        }
+
+        private static void NormalizeDesktopItem(
+            DesktopItem item,
+            ref bool configurationMigrated)
+        {
+            if (item == null)
+            {
+                return;
+            }
+
+            if (item.Aliases == null)
+            {
+                item.Aliases = "";
+            }
+
+            if (item.IconPath == null)
+            {
+                item.IconPath = "";
+            }
+
+            if (item.OriginalPath == null)
+            {
+                item.OriginalPath = "";
+                configurationMigrated = true;
+            }
+
+            if (!item.IsGroup)
+            {
+                return;
+            }
+
+            item.Type = DesktopItem.TypeGroup;
+            if (item.Path == null || item.Path.Length > 0)
+            {
+                item.Path = "";
+            }
+
+            if (string.IsNullOrWhiteSpace(item.Name))
+            {
+                item.Name = "新分组";
+            }
+
+            List<DesktopItem> rawChildren = item.Children;
+            List<DesktopItem> normalizedChildren = new List<DesktopItem>();
+            if (rawChildren != null)
+            {
+                foreach (DesktopItem child in rawChildren)
+                {
+                    if (child == null)
+                    {
+                        continue;
+                    }
+
+                    if (child.IsGroup)
+                    {
+                        // 只允许一层嵌套：若意外出现子分组则拍平
+                        if (child.Children != null)
+                        {
+                            foreach (DesktopItem grandChild in child.Children)
+                            {
+                                if (grandChild != null && !grandChild.IsGroup)
+                                {
+                                    NormalizeDesktopItem(grandChild, ref configurationMigrated);
+                                    normalizedChildren.Add(grandChild);
+                                }
+                            }
+                        }
+                        configurationMigrated = true;
+                        continue;
+                    }
+
+                    NormalizeDesktopItem(child, ref configurationMigrated);
+                    normalizedChildren.Add(child);
+                }
+            }
+
+            item.Children = normalizedChildren;
         }
 
         private static bool NormalizeScheduledTasks(AppConfig config)

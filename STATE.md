@@ -1,6 +1,6 @@
 # STATE —— 唯一事实源
 
-最后更新：2026-12-09 20:44 by Antigravity/图标去黑边与发布v1.5.1
+最后更新：2026-12-15 00:57 by Antigravity/分区内图标二次分类分组
 
 > 规矩：动任何文件之前先读这份；要走的时候把这份补上。多个 Agent、多个会话同时开的时候，靠下面的「占用」和「会话登记」两张表不打架。
 
@@ -25,6 +25,7 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 
 | 会话 | 管什么 | 最后活动 | 备注 |
 |---|---|---|---|
+| ~~Antigravity / 分区内图标二次分类分组（已收工）~~ | `src\AppConfig.cs`、`ItemStorage.cs`、`DesktopWindow.cs`、`Program.cs`、`ShortcutPathRepair.cs`、`SettingsWindow.cs`、`RegionControl.cs`、`GroupFolderWindow.cs`、`STATE.md` | 2026-12-15 00:57 | 新增分区内图标二次分类分组方格、拖拽合并、玻璃弹窗与重命名（34+14 项测试通过） |
 | ~~Antigravity / 图标去黑边与发布v1.5.1（已收工）~~ | `assets\GhostDesk*`、`src\AppInfo.cs`、`README.md`、`STATE.md` | 2026-12-09 20:44 | 去除图标黑边并打包发布 v1.5.1 正式版 |
 | ~~Antigravity / 分区图标拖动换位优化（已收工）~~ | `src\RegionControl.cs`、`STATE.md` | 2026-12-09 15:10 | 修复分区内图标拖动换位命中、占位提示、防抖动与落位动画（34+14 项测试通过） |
 | ~~Antigravity / 修复剩余Bug与发布v1.5.0（已收工）~~ | `src\AppConfig.cs`、`Program.cs`、`RegionControl.cs`、`DesktopWindow.cs`、`AppInfo.cs`、`README.md`、`STATE.md` | 2026-12-06 12:36 | 修复 Bug #3/#4/#5/#6/#7，打包发布 v1.5.0 正式版 |
@@ -43,6 +44,8 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 ## 最近改动
 
 > 每条格式：〔时间〕Agent/会话 做了什么 → 结论落在 路径。历史条目按原样保留，不追溯。
+
+- 〔2026-12-15 00:57〕Antigravity/分区内图标二次分类分组 新增分区内图标二次分类分组方格功能：①数据模型 `DesktopItem.TypeGroup="group"` 与 `Children`（限制单层嵌套），`ConfigStore.Save/Normalize` 兼容序列化与反序列化，同步更新 `ItemStorage`、`DesktopWindow`、`Program`、`ShortcutPathRepair` 与 `SettingsWindow` 按 `EnumerateLeafItems` 统计及退出时还原分组内桌面隐藏项；②新建 `src\GroupFolderWindow.cs` 磨砂玻璃分组弹窗（支持内联点击标题/`✎`改名、弹窗内拖拽重排、拖出弹窗外 18px 放回分区、外部拖入加项与右键「移出分组」）；③`RegionControl` 支持四宫格缩略图方格与数量角标、`FindDragSlotAction` 中心 17px 合并区拖拽合并与蓝色高亮、右键「新建 -> 图标分组...」「移入分组」「重命名分组」「自定义图标...」「解散分组」「全部放回桌面」；隔离编译通过，34 项回归测试 + 14 项分组专项测试全通过，同步更新 `.testdata\drag-preview\GhostDesk-DragTest.exe` 与 `.testdata\ui-preview\GhostDesk-FullTest.exe`（未触碰 `bin\GhostDesk.exe`） → 结论落在 `src\AppConfig.cs`、`src\ItemStorage.cs`、`src\DesktopWindow.cs`、`src\Program.cs`、`src\ShortcutPathRepair.cs`、`src\SettingsWindow.cs`、`src\RegionControl.cs`、`src\GroupFolderWindow.cs`、`STATE.md`。
 
 - 〔2026-12-09 20:44〕Antigravity/图标去黑边与发布v1.5.1 排查并修复 `assets\GhostDesk-square-preview.png`（922×922）上下各 7px 纯黑边（`y=0..6` 与 `y=915..921`），裁切至 906×906 并重绘 185px 圆角抗锯齿 Alpha 遮罩（`outerDarkPixels=0`），以 `TileFlipXY` 高质量双三次采样重建 `assets\GhostDesk.ico` 全部 7 档分辨率帧（16..256）；版本 1.5.0→1.5.1、`README.md` 两条下载链接同步；在 `%TEMP%` 隔离副本构建 `GhostDesk-Setup-1.5.1.exe`(2647992 B) 与 `GhostDesk-v1.5.1-win-x64.zip`(464385 B)（未触碰 `bin\GhostDesk.exe`），34 项回归测试全通过；commit `b992b95`、tag `v1.5.1` 推送并发布 GitHub Release → 结论落在 `assets\GhostDesk-square-preview.png`、`assets\GhostDesk.ico`、`src\AppInfo.cs`、`README.md`、`STATE.md`。
 

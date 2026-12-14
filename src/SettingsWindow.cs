@@ -1057,10 +1057,7 @@ namespace GhostDesk
                     {
                         continue;
                     }
-                    if (r.Items != null)
-                    {
-                        totalItems += r.Items.Count;
-                    }
+                    totalItems += r.CountLeafItems();
                     if (r.Collapsed)
                     {
                         collapsedCount++;
@@ -1174,10 +1171,12 @@ namespace GhostDesk
 
             info.Children.Add(titleRow);
 
-            int itemCount = region.Items == null ? 0 : region.Items.Count;
+            int itemCount = region.CountLeafItems();
+            int groupCount = region.CountGroups();
             int launchCount = region.GetValidLaunchItemCount();
             string metaText = "#" + index.ToString() +
                 "  ·  " + itemCount.ToString() + " 个图标" +
+                (groupCount > 0 ? ("（含 " + groupCount.ToString() + " 个分组）") : "") +
                 (launchCount > 0 ? ("  ·  " + launchCount.ToString() + " 个启动项") : "") +
                 "  ·  " + ((int)Math.Round(region.Width)).ToString() + " × " +
                 ((int)Math.Round(region.Height)).ToString();

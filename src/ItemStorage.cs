@@ -683,7 +683,7 @@ namespace GhostDesk
             }
 
             bool changed = false;
-            foreach (DesktopItem item in items)
+            foreach (DesktopItem item in DesktopItem.EnumerateLeafItems(items))
             {
                 if (item == null ||
                     string.IsNullOrWhiteSpace(item.Path) ||
@@ -835,7 +835,7 @@ namespace GhostDesk
             }
 
             bool changed = false;
-            foreach (DesktopItem item in items)
+            foreach (DesktopItem item in DesktopItem.EnumerateLeafItems(items))
             {
                 if (item == null ||
                     item.HiddenByGhostDesk ||
@@ -931,7 +931,7 @@ namespace GhostDesk
                 return;
             }
 
-            foreach (DesktopItem item in items)
+            foreach (DesktopItem item in DesktopItem.EnumerateLeafItems(items))
             {
                 if (item == null ||
                     !item.HiddenByGhostDesk ||
@@ -986,7 +986,7 @@ namespace GhostDesk
                 return false;
             }
 
-            foreach (DesktopItem item in items)
+            foreach (DesktopItem item in DesktopItem.EnumerateLeafItems(items))
             {
                 if (item == null || !item.HiddenByGhostDesk)
                 {
@@ -1070,7 +1070,7 @@ namespace GhostDesk
             }
 
             bool changed = false;
-            foreach (DesktopItem item in items)
+            foreach (DesktopItem item in DesktopItem.EnumerateLeafItems(items))
             {
                 if (item == null ||
                     string.IsNullOrWhiteSpace(item.Path) ||

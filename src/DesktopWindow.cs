@@ -1681,7 +1681,7 @@ namespace GhostDesk
             }
 
             bool failed = false;
-            foreach (DesktopItem item in items)
+            foreach (DesktopItem item in DesktopItem.EnumerateLeafItems(items))
             {
                 if (item == null ||
                     !ItemStorage.IsManagedPath(item.Path))
@@ -1749,7 +1749,7 @@ namespace GhostDesk
                 return false;
             }
 
-            foreach (DesktopItem item in items)
+            foreach (DesktopItem item in DesktopItem.EnumerateLeafItems(items))
             {
                 if (item != null &&
                     string.Equals(
@@ -1783,7 +1783,7 @@ namespace GhostDesk
                 return;
             }
 
-            foreach (DesktopItem item in items)
+            foreach (DesktopItem item in DesktopItem.EnumerateLeafItems(items))
             {
                 if (item != null &&
                     string.Equals(

@@ -41,7 +41,7 @@ namespace GhostDesk
             }
 
             bool repaired = false;
-            foreach (DesktopItem item in items)
+            foreach (DesktopItem item in DesktopItem.EnumerateLeafItems(items))
             {
                 string replacement = FindReplacement(item, usedPaths);
                 if (string.IsNullOrEmpty(replacement))
@@ -86,7 +86,7 @@ namespace GhostDesk
                 return;
             }
 
-            foreach (DesktopItem item in items)
+            foreach (DesktopItem item in DesktopItem.EnumerateLeafItems(items))
             {
                 if (item == null ||
                     string.IsNullOrWhiteSpace(item.Path) ||

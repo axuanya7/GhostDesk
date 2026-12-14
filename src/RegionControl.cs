@@ -116,11 +116,26 @@ namespace GhostDesk
         private TimeSpan? _lastReorderRenderingTime;
         private List<DesktopItemControl> _dragPreviewOrder;
         private List<Rect> _dragSlotRects;
+        private DesktopItemControl _mergeTargetControl;
+        private GroupFolderWindow _openGroupWindow;
         private const double InternalDragExitMargin = 12.0;
         private const double ReorderHysteresis = 8.0;
         private const double ReorderSlideDurationMs = 175.0;
         private const double DropSettleDurationMs = 150.0;
         private const double PlaceholderGlideDurationMs = 95.0;
+        private const double MergeTargetInset = 17.0;
+
+        internal enum DragSlotActionKind
+        {
+            Reorder,
+            Merge
+        }
+
+        internal struct DragSlotDecision
+        {
+            public DragSlotActionKind Action;
+            public int TargetSlot;
+        }
         private readonly Dictionary<DesktopItemControl, Point> _itemTargetOffsets =
             new Dictionary<DesktopItemControl, Point>();
         private readonly Dictionary<DesktopItemControl, IconOffsetMotion> _itemOffsetMotions =
@@ -364,7 +379,7 @@ namespace GhostDesk
             {
                 DesktopItemControl control = new DesktopItemControl(
                     item,
-                    _openCallback,
+                    HandleItemOpen,
                     RemoveItem,
                     ShowItemLocation,
                     ItemChanged,
@@ -571,7 +586,7 @@ namespace GhostDesk
                 return;
             }
 
-            foreach (DesktopItem existing in _model.Items)
+            foreach (DesktopItem existing in DesktopItem.EnumerateLeafItems(_model.Items))
             {
                 if (existing != null &&
                     string.Equals(
@@ -933,6 +948,10 @@ namespace GhostDesk
             menu.Items.Add(addScanned);
 
             MenuItem create = new MenuItem { Header = "新建" };
+            MenuItem createGroup = new MenuItem { Header = "图标分组..." };
+            createGroup.Click += CreateEmptyGroup_Click;
+            create.Items.Add(createGroup);
+
             MenuItem createFolder = new MenuItem { Header = "文件夹" };
             createFolder.Click += NewFolder_Click;
             create.Items.Add(createFolder);
@@ -2405,7 +2424,35 @@ namespace GhostDesk
             }
 
             int currentIndex = _dragPreviewOrder.IndexOf(dragged);
-            int targetIndex = FindDragSlotIndex(_dragSlotRects, point, currentIndex);
+            bool draggedIsGroup = dragged.Model != null && dragged.Model.IsGroup;
+            bool[] occupied = new bool[_dragPreviewOrder.Count];
+            for (int i = 0; i < _dragPreviewOrder.Count; i++)
+            {
+                occupied[i] = !ReferenceEquals(_dragPreviewOrder[i], dragged);
+            }
+
+            DragSlotDecision decision = FindDragSlotAction(
+                _dragSlotRects,
+                occupied,
+                point,
+                currentIndex,
+                draggedIsGroup);
+
+            if (decision.Action == DragSlotActionKind.Merge &&
+                decision.TargetSlot >= 0 &&
+                decision.TargetSlot < _dragPreviewOrder.Count)
+            {
+                DesktopItemControl targetControl = _dragPreviewOrder[decision.TargetSlot];
+                if (targetControl != null && !ReferenceEquals(targetControl, dragged))
+                {
+                    SetMergeTargetControl(targetControl);
+                    return;
+                }
+            }
+
+            SetMergeTargetControl(null);
+
+            int targetIndex = decision.TargetSlot;
             if (targetIndex < 0)
             {
                 targetIndex = 0;
@@ -2732,6 +2779,105 @@ namespace GhostDesk
             return bestSlot;
         }
 
+        internal static DragSlotDecision FindDragSlotAction(
+            IList<Rect> slots,
+            IList<bool> slotOccupiedByOther,
+            Point hitPoint,
+            int currentSlot,
+            bool draggedIsGroup)
+        {
+            DragSlotDecision decision = new DragSlotDecision
+            {
+                Action = DragSlotActionKind.Reorder,
+                TargetSlot = FindDragSlotIndex(slots, hitPoint, currentSlot)
+            };
+
+            if (draggedIsGroup || slots == null || slots.Count == 0 || slotOccupiedByOther == null)
+            {
+                return decision;
+            }
+
+            int count = Math.Min(slots.Count, slotOccupiedByOther.Count);
+            for (int i = 0; i < count; i++)
+            {
+                if (i == currentSlot || !slotOccupiedByOther[i])
+                {
+                    continue;
+                }
+
+                Rect slot = slots[i];
+                double insetX = Math.Min(MergeTargetInset, Math.Max(4.0, (slot.Width - 24.0) * 0.5));
+                double insetY = Math.Min(MergeTargetInset, Math.Max(4.0, (slot.Height - 24.0) * 0.5));
+                Rect mergeCore = new Rect(
+                    slot.X + insetX,
+                    slot.Y + insetY,
+                    Math.Max(24.0, slot.Width - insetX * 2.0),
+                    Math.Max(24.0, slot.Height - insetY * 2.0));
+                if (mergeCore.Contains(hitPoint))
+                {
+                    decision.Action = DragSlotActionKind.Merge;
+                    decision.TargetSlot = i;
+                    return decision;
+                }
+            }
+
+            if (decision.TargetSlot != currentSlot &&
+                currentSlot >= 0 &&
+                currentSlot < count &&
+                decision.TargetSlot >= 0 &&
+                decision.TargetSlot < count &&
+                slotOccupiedByOther[decision.TargetSlot])
+            {
+                Rect curRect = slots[currentSlot];
+                Rect candRect = slots[decision.TargetSlot];
+                double curCenterX = curRect.X + curRect.Width * 0.5;
+                double curCenterY = curRect.Y + curRect.Height * 0.5;
+                double insetX = Math.Min(MergeTargetInset, Math.Max(4.0, (candRect.Width - 24.0) * 0.5));
+                double insetY = Math.Min(MergeTargetInset, Math.Max(4.0, (candRect.Height - 24.0) * 0.5));
+
+                if (hitPoint.Y >= candRect.Top && hitPoint.Y <= candRect.Bottom)
+                {
+                    if ((curCenterX < candRect.Left && hitPoint.X < candRect.Left + insetX) ||
+                        (curCenterX > candRect.Right && hitPoint.X > candRect.Right - insetX))
+                    {
+                        decision.TargetSlot = currentSlot;
+                        return decision;
+                    }
+                }
+
+                if (hitPoint.X >= candRect.Left && hitPoint.X <= candRect.Right)
+                {
+                    if ((curCenterY < candRect.Top && hitPoint.Y < candRect.Top + insetY) ||
+                        (curCenterY > candRect.Bottom && hitPoint.Y > candRect.Bottom - insetY))
+                    {
+                        decision.TargetSlot = currentSlot;
+                        return decision;
+                    }
+                }
+            }
+
+            return decision;
+        }
+
+        private void SetMergeTargetControl(DesktopItemControl target)
+        {
+            if (ReferenceEquals(_mergeTargetControl, target))
+            {
+                return;
+            }
+
+            if (_mergeTargetControl != null)
+            {
+                _mergeTargetControl.SetMergeTargetHighlight(false);
+            }
+
+            _mergeTargetControl = target;
+            if (_mergeTargetControl != null)
+            {
+                _mergeTargetControl.SetMergeTargetHighlight(true);
+            }
+        }
+
         private void CommitVisualOrder()
         {
             List<DesktopItem> orderedItems = new List<DesktopItem>(_itemsHost.Children.Count);
@@ -2824,7 +2970,7 @@ namespace GhostDesk
             NotifyChanged();
         }
 
-        private void RemoveItemForRegionMove(DesktopItem item)
+        internal void RemoveItemForRegionMove(DesktopItem item)
         {
             if (item == null || !_model.Items.Remove(item))
             {
@@ -2837,12 +2983,25 @@ namespace GhostDesk
 
         private bool AddTransferredItem(DesktopItem item)
         {
-            if (item == null || string.IsNullOrWhiteSpace(item.Path))
+            if (item == null)
             {
                 return false;
             }
 
-            foreach (DesktopItem existing in _model.Items)
+            if (item.IsGroup)
+            {
+                _model.Items.Add(item);
+                RefreshItems();
+                NotifyChanged();
+                return true;
+            }
+
+            if (string.IsNullOrWhiteSpace(item.Path))
+            {
+                return false;
+            }
+
+            foreach (DesktopItem existing in DesktopItem.EnumerateLeafItems(_model.Items))
             {
                 if (existing != null &&
                     string.Equals(existing.Path, item.Path, StringComparison.OrdinalIgnoreCase))
@@ -3038,6 +3197,21 @@ namespace GhostDesk
 
             DesktopItemControl droppedItem = _internalDragItem;
             PreviewReorder(GetInternalDragHitPoint(screenPoint), droppedItem);
+            DesktopItemControl mergeTarget = _mergeTargetControl;
+            if (mergeTarget != null &&
+                droppedItem != null &&
+                !ReferenceEquals(mergeTarget, droppedItem) &&
+                droppedItem.Model != null &&
+                !droppedItem.Model.IsGroup &&
+                mergeTarget.Model != null)
+            {
+                DesktopItem draggedModel = droppedItem.Model;
+                DesktopItem targetModel = mergeTarget.Model;
+                FinishInternalDragSession(true);
+                MergeItemsIntoGroup(draggedModel, targetModel);
+                return;
+            }
+
             List<DesktopItemControl> previewOrder = _dragPreviewOrder;
             List<Rect> slotRects = _dragSlotRects;
 
@@ -3367,6 +3541,7 @@ namespace GhostDesk
             }
 
             DesktopItemControl source = _internalDragItem;
+            SetMergeTargetControl(null);
             _internalDragActive = false;
             _internalDragItem = null;
             _oleFallbackPending = false;
@@ -4017,6 +4192,7 @@ namespace GhostDesk
             bool externalMoveCommitted)
         {
             if (item == null ||
+                item.IsGroup ||
                 escapePressed ||
                 droppedInsideRegion ||
                 !outsideRegion)
@@ -4025,6 +4201,578 @@ namespace GhostDesk
             }
 
             // 拖出分区范围：移除引用。桌面上的项顺带恢复可见；外部路径的项只删记录。
+            return true;
+        }
+
+        private void HandleItemOpen(DesktopItem item)
+        {
+            if (item != null && item.IsGroup)
+            {
+                OpenGroupFolder(item);
+                return;
+            }
+
+            if (_openCallback != null)
+            {
+                _openCallback(item);
+            }
+        }
+
+        private void CreateEmptyGroup_Click(object sender, RoutedEventArgs e)
+        {
+            GlassPromptWindow dialog = new GlassPromptWindow(
+                "新建图标分组",
+                new GlassPromptField
+                {
+                    Label = "分组名称",
+                    Value = "新分组"
+                });
+            Window owner = Window.GetWindow(this);
+            if (owner != null)
+            {
+                dialog.Owner = owner;
+                dialog.WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            }
+
+            BeginModalDialog();
+            bool? result;
+            try
+            {
+                result = dialog.ShowDialog();
+            }
+            finally
+            {
+                EndModalDialog();
+            }
+
+            if (result != true)
+            {
+                return;
+            }
+
+            string[] values = dialog.GetValues();
+            string name = values.Length > 0 ? (values[0] ?? "").Trim() : "";
+            if (string.IsNullOrEmpty(name))
+            {
+                name = "新分组";
+            }
+
+            DesktopItem group = new DesktopItem
+            {
+                Type = DesktopItem.TypeGroup,
+                Path = "",
+                OriginalPath = "",
+                Name = name,
+                Aliases = "",
+                IconPath = "",
+                ExternalReference = false,
+                HiddenByGhostDesk = false,
+                Children = new List<DesktopItem>()
+            };
+
+            _model.Items.Add(group);
+            RefreshItems();
+            NotifyChanged();
+        }
+
+        internal void OpenGroupFolder(DesktopItem group)
+        {
+            if (group == null || !group.IsGroup)
+            {
+                return;
+            }
+
+            if (_openGroupWindow != null)
+            {
+                try
+                {
+                    _openGroupWindow.Close();
+                }
+                catch
+                {
+                }
+                _openGroupWindow = null;
+            }
+
+            Rect anchorRect = new Rect(400, 300, 82, 94);
+            DesktopItemControl targetControl = null;
+            foreach (UIElement el in _itemsHost.Children)
+            {
+                DesktopItemControl ctrl = el as DesktopItemControl;
+                if (ctrl != null && ReferenceEquals(ctrl.Model, group))
+                {
+                    targetControl = ctrl;
+                    break;
+                }
+            }
+
+            if (targetControl != null)
+            {
+                try
+                {
+                    Point tl = targetControl.PointToScreen(new Point(0, 0));
+                    Point br = targetControl.PointToScreen(
+                        new Point(
+                            targetControl.ActualWidth > 0 ? targetControl.ActualWidth : 82,
+                            targetControl.ActualHeight > 0 ? targetControl.ActualHeight : 94));
+                    anchorRect = new Rect(tl, br);
+                }
+                catch
+                {
+                }
+            }
+
+            bool showExtensions = ShouldShowExtensions();
+            GroupFolderWindow popup = new GroupFolderWindow(
+                group,
+                anchorRect,
+                delegate(DesktopItem child)
+                {
+                    if (_openCallback != null)
+                    {
+                        _openCallback(child);
+                    }
+                },
+                delegate(DesktopItem child)
+                {
+                    RemoveChildFromGroup(group, child);
+                },
+                ShowItemLocation,
+                delegate(DesktopItem child)
+                {
+                    return RestoreChildFromGroupToDesktop(group, child);
+                },
+                _addToLaunchCallback,
+                _launchTargetsProvider,
+                showExtensions,
+                delegate
+                {
+                    RefreshItems();
+                    NotifyChanged();
+                },
+                delegate(DesktopItem child)
+                {
+                    MoveItemOutOfGroup(group, child);
+                },
+                delegate(string filePath)
+                {
+                    AddPathToGroup(group, filePath);
+                },
+                delegate(DesktopItem externalItem)
+                {
+                    return AddExternalItemToGroup(group, externalItem);
+                });
+
+            Window owner = Window.GetWindow(this);
+            if (owner != null && owner.IsVisible)
+            {
+                popup.Owner = owner;
+            }
+
+            _openGroupWindow = popup;
+            BeginModalDialog();
+            popup.Closed += delegate
+            {
+                if (ReferenceEquals(_openGroupWindow, popup))
+                {
+                    _openGroupWindow = null;
+                }
+                EndModalDialog();
+                RefreshItems();
+                NotifyChanged();
+            };
+            popup.Show();
+            popup.Activate();
+        }
+
+        internal void MergeItemsIntoGroup(DesktopItem dragged, DesktopItem target)
+        {
+            if (dragged == null || target == null ||
+                ReferenceEquals(dragged, target) || dragged.IsGroup)
+            {
+                return;
+            }
+
+            int targetIndex = _model.Items.IndexOf(target);
+            if (targetIndex < 0 || !_model.Items.Contains(dragged))
+            {
+                return;
+            }
+
+            _model.Items.Remove(dragged);
+
+            if (target.IsGroup)
+            {
+                List<DesktopItem> children = target.EnsureChildren();
+                if (!children.Contains(dragged))
+                {
+                    children.Add(dragged);
+                }
+            }
+            else
+            {
+                int replacedIndex = _model.Items.IndexOf(target);
+                if (replacedIndex < 0)
+                {
+                    replacedIndex = Math.Min(targetIndex, _model.Items.Count);
+                }
+
+                DesktopItem group = new DesktopItem
+                {
+                    Type = DesktopItem.TypeGroup,
+                    Path = "",
+                    OriginalPath = "",
+                    Name = "新分组",
+                    Aliases = "",
+                    IconPath = "",
+                    ExternalReference = false,
+                    HiddenByGhostDesk = false,
+                    Children = new List<DesktopItem> { target, dragged }
+                };
+
+                _model.Items.Remove(target);
+                _model.Items.Insert(Math.Min(replacedIndex, _model.Items.Count), group);
+            }
+
+            RefreshItems();
+            NotifyChanged();
+        }
+
+        internal void PopulateMoveToGroupMenu(MenuItem parent, DesktopItem item)
+        {
+            parent.Items.Clear();
+            if (item == null || item.IsGroup)
+            {
+                parent.IsEnabled = false;
+                return;
+            }
+
+            int groupCount = 0;
+            foreach (DesktopItem candidate in _model.Items)
+            {
+                if (candidate == null || !candidate.IsGroup)
+                {
+                    continue;
+                }
+
+                groupCount++;
+                DesktopItem targetGroup = candidate;
+                MenuItem menuItem = new MenuItem
+                {
+                    Header = string.IsNullOrWhiteSpace(targetGroup.Name) ? "新分组" : targetGroup.Name
+                };
+                menuItem.Click += delegate { MoveItemIntoGroup(item, targetGroup); };
+                parent.Items.Add(menuItem);
+            }
+
+            if (groupCount > 0)
+            {
+                parent.Items.Add(new Separator());
+            }
+
+            MenuItem createAndMove = new MenuItem { Header = "+ 新建分组并移入..." };
+            createAndMove.Click += delegate { CreateGroupWithItem(item); };
+            parent.Items.Add(createAndMove);
+            parent.IsEnabled = true;
+        }
+
+        internal void MoveItemIntoGroup(DesktopItem item, DesktopItem targetGroup)
+        {
+            if (item == null || targetGroup == null ||
+                item.IsGroup || !targetGroup.IsGroup ||
+                !_model.Items.Contains(item) || !_model.Items.Contains(targetGroup))
+            {
+                return;
+            }
+
+            _model.Items.Remove(item);
+            List<DesktopItem> children = targetGroup.EnsureChildren();
+            if (!children.Contains(item))
+            {
+                children.Add(item);
+            }
+
+            RefreshItems();
+            NotifyChanged();
+        }
+
+        internal void CreateGroupWithItem(DesktopItem item)
+        {
+            if (item == null || item.IsGroup || !_model.Items.Contains(item))
+            {
+                return;
+            }
+
+            GlassPromptWindow dialog = new GlassPromptWindow(
+                "新建分组并移入",
+                new GlassPromptField
+                {
+                    Label = "分组名称",
+                    Value = "新分组"
+                });
+            Window owner = Window.GetWindow(this);
+            if (owner != null)
+            {
+                dialog.Owner = owner;
+                dialog.WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            }
+
+            BeginModalDialog();
+            bool? result;
+            try
+            {
+                result = dialog.ShowDialog();
+            }
+            finally
+            {
+                EndModalDialog();
+            }
+
+            if (result != true)
+            {
+                return;
+            }
+
+            string[] values = dialog.GetValues();
+            string name = values.Length > 0 ? (values[0] ?? "").Trim() : "";
+            if (string.IsNullOrEmpty(name))
+            {
+                name = "新分组";
+            }
+
+            int idx = _model.Items.IndexOf(item);
+            if (idx < 0)
+            {
+                return;
+            }
+
+            DesktopItem group = new DesktopItem
+            {
+                Type = DesktopItem.TypeGroup,
+                Path = "",
+                OriginalPath = "",
+                Name = name,
+                Aliases = "",
+                IconPath = "",
+                ExternalReference = false,
+                HiddenByGhostDesk = false,
+                Children = new List<DesktopItem> { item }
+            };
+
+            _model.Items.RemoveAt(idx);
+            _model.Items.Insert(idx, group);
+            RefreshItems();
+            NotifyChanged();
+        }
+
+        internal void MoveItemOutOfGroup(DesktopItem group, DesktopItem child)
+        {
+            if (group == null || child == null ||
+                !group.IsGroup || group.Children == null ||
+                !group.Children.Remove(child))
+            {
+                return;
+            }
+
+            int groupIndex = _model.Items.IndexOf(group);
+            if (groupIndex < 0)
+            {
+                _model.Items.Add(child);
+            }
+            else
+            {
+                _model.Items.Insert(groupIndex + 1, child);
+            }
+
+            if (group.Children.Count == 0)
+            {
+                _model.Items.Remove(group);
+            }
+
+            RefreshItems();
+            NotifyChanged();
+        }
+
+        internal void DissolveGroup(DesktopItem group)
+        {
+            if (group == null || !group.IsGroup)
+            {
+                return;
+            }
+
+            int groupIndex = _model.Items.IndexOf(group);
+            if (groupIndex < 0)
+            {
+                return;
+            }
+
+            List<DesktopItem> children = group.Children != null
+                ? new List<DesktopItem>(group.Children)
+                : new List<DesktopItem>();
+            _model.Items.RemoveAt(groupIndex);
+            for (int i = 0; i < children.Count; i++)
+            {
+                DesktopItem child = children[i];
+                if (child != null && !child.IsGroup)
+                {
+                    _model.Items.Insert(groupIndex + i, child);
+                }
+            }
+
+            RefreshItems();
+            NotifyChanged();
+        }
+
+        internal void RemoveEmptyGroup(DesktopItem group)
+        {
+            if (group == null || !group.IsGroup)
+            {
+                return;
+            }
+
+            if (group.Children != null && group.Children.Count > 0)
+            {
+                return;
+            }
+
+            if (_model.Items.Remove(group))
+            {
+                RefreshItems();
+                NotifyChanged();
+            }
+        }
+
+        internal void RestoreGroupItemsToDesktop(DesktopItem group)
+        {
+            if (group == null || !group.IsGroup || group.Children == null)
+            {
+                return;
+            }
+
+            List<DesktopItem> children = new List<DesktopItem>(group.Children);
+            foreach (DesktopItem child in children)
+            {
+                if (child != null)
+                {
+                    RestoreChildFromGroupToDesktop(group, child);
+                }
+            }
+        }
+
+        private void RemoveChildFromGroup(DesktopItem group, DesktopItem child)
+        {
+            if (group == null || child == null ||
+                group.Children == null || !group.Children.Remove(child))
+            {
+                return;
+            }
+
+            SynchronizeVisibility(child);
+            if (group.Children.Count == 0)
+            {
+                _model.Items.Remove(group);
+            }
+
+            RefreshItems();
+            NotifyChanged();
+        }
+
+        private bool RestoreChildFromGroupToDesktop(DesktopItem group, DesktopItem child)
+        {
+            if (group == null || child == null || group.Children == null)
+            {
+                return false;
+            }
+
+            int index = group.Children.IndexOf(child);
+            if (index < 0)
+            {
+                return false;
+            }
+
+            string storedPath = ItemStorage.NormalizePath(child.Path);
+            if (!string.IsNullOrEmpty(storedPath) &&
+                ItemStorage.IsManagedPath(storedPath) &&
+                (File.Exists(storedPath) || Directory.Exists(storedPath)))
+            {
+                try
+                {
+                    string destination = ItemStorage.MoveToDesktop(child);
+                    StorageSafety.ClearHiddenAttribute(destination);
+                    if (_manifest != null)
+                    {
+                        _manifest.Remove(storedPath);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    ShowOperationError(
+                        "无法把文件放回桌面，分组记录已保留。\n" +
+                        child.Name + "\n\n" + ex.Message,
+                        "GhostDesk");
+                    return false;
+                }
+            }
+
+            group.Children.RemoveAt(index);
+            if (!SynchronizeVisibility(child))
+            {
+                group.Children.Insert(Math.Min(index, group.Children.Count), child);
+                return false;
+            }
+
+            if (group.Children.Count == 0)
+            {
+                _model.Items.Remove(group);
+            }
+
+            RefreshItems();
+            NotifyChanged();
+            return true;
+        }
+
+        private void AddPathToGroup(DesktopItem group, string path)
+        {
+            if (group == null || !group.IsGroup || string.IsNullOrWhiteSpace(path))
+            {
+                return;
+            }
+
+            int beforeCount = _model.Items.Count;
+            AddPath(path);
+            if (_model.Items.Count > beforeCount)
+            {
+                DesktopItem added = _model.Items[_model.Items.Count - 1];
+                if (added != null && !added.IsGroup)
+                {
+                    _model.Items.RemoveAt(_model.Items.Count - 1);
+                    group.EnsureChildren().Add(added);
+                    RefreshItems();
+                    NotifyChanged();
+                }
+            }
+        }
+
+        private bool AddExternalItemToGroup(DesktopItem group, DesktopItem item)
+        {
+            if (group == null || !group.IsGroup || item == null || item.IsGroup ||
+                string.IsNullOrWhiteSpace(item.Path))
+            {
+                return false;
+            }
+
+            foreach (DesktopItem existing in DesktopItem.EnumerateLeafItems(_model.Items))
+            {
+                if (existing != null &&
+                    string.Equals(existing.Path, item.Path, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+
+            group.EnsureChildren().Add(item);
+            RefreshItems();
+            NotifyChanged();
             return true;
         }
 
@@ -4341,14 +5089,22 @@ namespace GhostDesk
         private readonly Action<DesktopItem, string> _addToLaunchCallback;
         private readonly Func<List<RegionConfig>> _launchTargetsProvider;
         private readonly bool _showExtensions;
+        private Action<DesktopItem> _moveOutOfGroupCallback;
         private Border _inner;
         private Point _dragStartPoint;
         private bool _leftButtonPressed;
+        private bool _dragTriggeredInPress;
         private bool _oleDragRunning;
         private bool _oleFallbackArmed;
 
         public event Action InteractionStarted;
         public event Action InteractionEnded;
+
+        internal void SetMoveOutOfGroupCallback(Action<DesktopItem> callback)
+        {
+            _moveOutOfGroupCallback = callback;
+            ContextMenu = BuildMenu();
+        }
 
         public DesktopItem Model
         {
@@ -4406,16 +5162,96 @@ namespace GhostDesk
             grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(48) });
             grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-            Image icon = new Image();
-            icon.Width = 42;
-            icon.Height = 42;
-            icon.HorizontalAlignment = HorizontalAlignment.Center;
-            icon.VerticalAlignment = VerticalAlignment.Center;
-            icon.Stretch = Stretch.Uniform;
-            icon.Source = IconHelper.GetIcon(_model);
-            icon.SnapsToDevicePixels = true;
-            Grid.SetRow(icon, 0);
-            grid.Children.Add(icon);
+            if (_model.IsGroup && string.IsNullOrWhiteSpace(_model.IconPath))
+            {
+                Grid groupVisual = new Grid
+                {
+                    Width = 46,
+                    Height = 46,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+
+                Border groupBox = new Border
+                {
+                    CornerRadius = new CornerRadius(11),
+                    Background = new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)),
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(88, 255, 255, 255)),
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(4)
+                };
+
+                System.Windows.Controls.Primitives.UniformGrid miniGrid =
+                    new System.Windows.Controls.Primitives.UniformGrid
+                    {
+                        Rows = 2,
+                        Columns = 2
+                    };
+
+                List<DesktopItem> children = _model.Children ?? new List<DesktopItem>();
+                int previewCount = Math.Min(4, children.Count);
+                for (int i = 0; i < previewCount; i++)
+                {
+                    DesktopItem child = children[i];
+                    if (child == null)
+                    {
+                        continue;
+                    }
+
+                    Image miniIcon = new Image
+                    {
+                        Width = 16,
+                        Height = 16,
+                        Stretch = Stretch.Uniform,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Source = IconHelper.GetIcon(child),
+                        SnapsToDevicePixels = true
+                    };
+                    RenderOptions.SetBitmapScalingMode(miniIcon, BitmapScalingMode.HighQuality);
+                    miniGrid.Children.Add(miniIcon);
+                }
+
+                groupBox.Child = miniGrid;
+                groupVisual.Children.Add(groupBox);
+
+                if (children.Count > 4)
+                {
+                    Border countPill = new Border
+                    {
+                        Background = new SolidColorBrush(Color.FromArgb(220, 42, 128, 238)),
+                        CornerRadius = new CornerRadius(6),
+                        Padding = new Thickness(4, 0, 4, 0),
+                        HorizontalAlignment = HorizontalAlignment.Right,
+                        VerticalAlignment = VerticalAlignment.Bottom,
+                        Margin = new Thickness(0, 0, -2, -2)
+                    };
+                    countPill.Child = new TextBlock
+                    {
+                        Text = children.Count.ToString(),
+                        FontSize = 9.5,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = Brushes.White
+                    };
+                    groupVisual.Children.Add(countPill);
+                }
+
+                Grid.SetRow(groupVisual, 0);
+                grid.Children.Add(groupVisual);
+            }
+            else
+            {
+                Image icon = new Image();
+                icon.Width = 42;
+                icon.Height = 42;
+                icon.HorizontalAlignment = HorizontalAlignment.Center;
+                icon.VerticalAlignment = VerticalAlignment.Center;
+                icon.Stretch = Stretch.Uniform;
+                icon.Source = IconHelper.GetIcon(_model);
+                icon.SnapsToDevicePixels = true;
+                Grid.SetRow(icon, 0);
+                grid.Children.Add(icon);
+            }
 
             TextBlock name = new TextBlock();
             name.Text = GetDisplayName();
@@ -4437,6 +5273,11 @@ namespace GhostDesk
 
         private ContextMenu BuildMenu()
         {
+            if (_model.IsGroup)
+            {
+                return BuildGroupMenu();
+            }
+
             ContextMenu menu = new ContextMenu();
             menu.StaysOpen = false;
             GlassTheme.ApplyContextMenuStyle(menu);
@@ -4524,10 +5365,158 @@ namespace GhostDesk
                 menu.Items.Add(restore);
             }
 
+            if (_moveOutOfGroupCallback != null)
+            {
+                menu.Items.Add(new Separator());
+                MenuItem moveOut = new MenuItem { Header = "移出分组（放回分区）" };
+                moveOut.Click += delegate { _moveOutOfGroupCallback(_model); };
+                menu.Items.Add(moveOut);
+            }
+            else
+            {
+                menu.Items.Add(new Separator());
+                MenuItem moveToGroup = new MenuItem { Header = "移入分组" };
+                Action populate = delegate
+                {
+                    RegionControl owner = FindAncestor<RegionControl>();
+                    if (owner != null)
+                    {
+                        owner.PopulateMoveToGroupMenu(moveToGroup, _model);
+                    }
+                };
+                moveToGroup.SubmenuOpened += delegate { populate(); };
+                menu.Opened += delegate { populate(); };
+                menu.Items.Add(moveToGroup);
+            }
+
             menu.Opened += delegate { if (InteractionStarted != null) { InteractionStarted(); } };
             menu.Closed += delegate { if (InteractionEnded != null) { InteractionEnded(); } };
 
             return menu;
+        }
+
+        private ContextMenu BuildGroupMenu()
+        {
+            ContextMenu menu = new ContextMenu();
+            menu.StaysOpen = false;
+            GlassTheme.ApplyContextMenuStyle(menu);
+
+            MenuItem open = new MenuItem { Header = "打开分组" };
+            open.Click += Open_Click;
+            menu.Items.Add(open);
+
+            MenuItem rename = new MenuItem { Header = "重命名分组" };
+            rename.Click += RenameGroup_Click;
+            menu.Items.Add(rename);
+
+            MenuItem customizeIcon = new MenuItem { Header = "自定义图标..." };
+            customizeIcon.Click += CustomizeIcon_Click;
+            menu.Items.Add(customizeIcon);
+
+            menu.Items.Add(new Separator());
+
+            if (_model.Children != null && _model.Children.Count > 0)
+            {
+                MenuItem dissolve = new MenuItem { Header = "解散分组（释放图标到分区）" };
+                dissolve.Click += delegate
+                {
+                    RegionControl owner = FindAncestor<RegionControl>();
+                    if (owner != null)
+                    {
+                        owner.DissolveGroup(_model);
+                    }
+                };
+                menu.Items.Add(dissolve);
+
+                MenuItem restoreAll = new MenuItem { Header = "全部放回桌面" };
+                restoreAll.Click += delegate
+                {
+                    RegionControl owner = FindAncestor<RegionControl>();
+                    if (owner != null)
+                    {
+                        owner.RestoreGroupItemsToDesktop(_model);
+                    }
+                };
+                menu.Items.Add(restoreAll);
+            }
+            else
+            {
+                MenuItem deleteEmpty = new MenuItem { Header = "删除空分组" };
+                deleteEmpty.Click += delegate
+                {
+                    RegionControl owner = FindAncestor<RegionControl>();
+                    if (owner != null)
+                    {
+                        owner.RemoveEmptyGroup(_model);
+                    }
+                };
+                menu.Items.Add(deleteEmpty);
+            }
+
+            menu.Opened += delegate { if (InteractionStarted != null) { InteractionStarted(); } };
+            menu.Closed += delegate { if (InteractionEnded != null) { InteractionEnded(); } };
+
+            return menu;
+        }
+
+        private void RenameGroup_Click(object sender, RoutedEventArgs e)
+        {
+            if (!_model.IsGroup)
+            {
+                return;
+            }
+
+            GlassPromptWindow dialog = new GlassPromptWindow(
+                "重命名分组",
+                new GlassPromptField
+                {
+                    Label = "分组名称",
+                    Value = GetDisplayName()
+                });
+            Window owner = Window.GetWindow(this);
+            if (owner != null)
+            {
+                dialog.Owner = owner;
+                dialog.WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            }
+
+            RegionControl ownerRegion = FindAncestor<RegionControl>();
+            if (ownerRegion != null)
+            {
+                ownerRegion.BeginModalDialog();
+            }
+
+            bool? dialogResult;
+            try
+            {
+                dialogResult = dialog.ShowDialog();
+            }
+            finally
+            {
+                if (ownerRegion != null)
+                {
+                    ownerRegion.EndModalDialog();
+                }
+            }
+
+            if (dialogResult != true)
+            {
+                return;
+            }
+
+            string[] values = dialog.GetValues();
+            string nextName = values.Length > 0 ? (values[0] ?? "").Trim() : "";
+            if (string.IsNullOrEmpty(nextName) ||
+                string.Equals(nextName, _model.Name, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _model.Name = nextName;
+            if (_itemsChangedCallback != null)
+            {
+                _itemsChangedCallback();
+            }
         }
 
         private void RefreshLaunchTargets(MenuItem parent)
@@ -4826,7 +5815,7 @@ namespace GhostDesk
 
         private void CustomizeIcon_Click(object sender, RoutedEventArgs e)
         {
-            if (IsShellItem())
+            if (IsShellItem() && !_model.IsGroup)
             {
                 return;
             }
@@ -4835,7 +5824,9 @@ namespace GhostDesk
                 "自定义图标",
                 new GlassPromptField
                 {
-                    Label = "自定义图标路径（留空保持现状）",
+                    Label = _model.IsGroup
+                        ? "自定义图标路径（留空恢复四宫格缩略图）"
+                        : "自定义图标路径（留空保持现状）",
                     Value = "",
                     IsIconPath = true
                 });
@@ -4871,6 +5862,16 @@ namespace GhostDesk
 
             string[] values = dialog.GetValues();
             string iconPath = values.Length > 0 ? values[0] : "";
+            if (_model.IsGroup && string.IsNullOrWhiteSpace(iconPath))
+            {
+                _model.IconPath = "";
+                if (_itemsChangedCallback != null)
+                {
+                    _itemsChangedCallback();
+                }
+                return;
+            }
+
             if (string.IsNullOrWhiteSpace(iconPath) || !File.Exists(iconPath))
             {
                 return;
@@ -5061,9 +6062,10 @@ namespace GhostDesk
         {
             _dragStartPoint = GetCursorScreenPoint();
             _leftButtonPressed = true;
+            _dragTriggeredInPress = false;
             CaptureMouse();
 
-            if (e.ClickCount == 2 && _openCallback != null)
+            if (!_model.IsGroup && e.ClickCount == 2 && _openCallback != null)
             {
                 _openCallback(_model);
                 e.Handled = true;
@@ -5097,7 +6099,7 @@ namespace GhostDesk
                 return;
             }
 
-            if (IsShellItem())
+            if (IsShellItem() && !_model.IsGroup)
             {
                 return;
             }
@@ -5107,8 +6109,34 @@ namespace GhostDesk
                 CaptureMouse();
             }
 
+            _dragTriggeredInPress = true;
             e.Handled = true;
             owner.BeginInternalDrag(this, owner.PointToDragLayer(position));
+        }
+
+        internal void SetMergeTargetHighlight(bool active)
+        {
+            if (active)
+            {
+                Background = new SolidColorBrush(Color.FromArgb(56, 72, 148, 255));
+                BorderBrush = new SolidColorBrush(Color.FromArgb(225, 110, 190, 255));
+                BorderThickness = new Thickness(1.5);
+                if (_inner != null)
+                {
+                    _inner.RenderTransformOrigin = new Point(0.5, 0.5);
+                    _inner.RenderTransform = new ScaleTransform(1.06, 1.06);
+                }
+            }
+            else
+            {
+                Background = Brushes.Transparent;
+                BorderBrush = null;
+                BorderThickness = new Thickness(0);
+                if (_inner != null)
+                {
+                    _inner.RenderTransform = null;
+                }
+            }
         }
 
         internal void SetDragPlaceholderState(bool active)
@@ -5296,7 +6324,10 @@ namespace GhostDesk
 
         private void Control_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
         {
+            bool wasPressed = _leftButtonPressed;
+            bool dragTriggered = _dragTriggeredInPress;
             _leftButtonPressed = false;
+            _dragTriggeredInPress = false;
             _oleFallbackArmed = false;
 
             RegionControl owner = FindAncestor<RegionControl>();
@@ -5310,11 +6341,18 @@ namespace GhostDesk
             {
                 ReleaseMouseCapture();
             }
+
+            if (wasPressed && !dragTriggered && _model.IsGroup && _openCallback != null)
+            {
+                _openCallback(_model);
+                e.Handled = true;
+            }
         }
 
         private bool IsShellItem()
         {
-            return string.IsNullOrEmpty(_model.Path) ||
+            return _model.IsGroup ||
+                   string.IsNullOrEmpty(_model.Path) ||
                    _model.Path.StartsWith("shell:", StringComparison.OrdinalIgnoreCase);
         }
 
@@ -5498,6 +6536,11 @@ namespace GhostDesk
 
         private string GetDisplayName()
         {
+            if (_model.IsGroup)
+            {
+                return string.IsNullOrWhiteSpace(_model.Name) ? "新分组" : _model.Name.Trim();
+            }
+
             if (IsShellItem())
             {
                 return _model.Name ?? "";

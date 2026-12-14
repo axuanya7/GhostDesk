@@ -1200,7 +1200,7 @@ namespace GhostDesk
                 return;
             }
 
-            foreach (DesktopItem item in items)
+            foreach (DesktopItem item in DesktopItem.EnumerateLeafItems(items))
             {
                 if (item != null &&
                     !string.IsNullOrWhiteSpace(item.Path))
