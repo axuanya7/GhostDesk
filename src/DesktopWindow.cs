@@ -156,6 +156,7 @@ namespace GhostDesk
             control.SetWorkspaceProvider(delegate { return GetUsableRect(); });
             control.SetResizeSnapping(ApplyResizeGuides, delegate { ClearGuides(); });
             control.SetMaterialEditor(OpenMaterialEditor);
+            control.SetGroupHoverOpenDelayMs(_config.GroupHoverOpenDelayMs ?? AppConfig.DefaultGroupHoverOpenDelayMs);
             control.ApplyMaterial(_config);
             control.InteractionChanged += RegionInteractionChanged;
             _regions.Add(control);
@@ -218,6 +219,15 @@ namespace GhostDesk
             foreach (RegionControl region in _regions)
             {
                 region.SetCollapseHoverTrigger(_config.CollapseHoverTrigger);
+            }
+        }
+
+        public void ApplyGroupHoverOpenDelay()
+        {
+            int delayMs = _config.GroupHoverOpenDelayMs ?? AppConfig.DefaultGroupHoverOpenDelayMs;
+            foreach (RegionControl region in _regions)
+            {
+                region.SetGroupHoverOpenDelayMs(delayMs);
             }
         }
 

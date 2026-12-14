@@ -129,6 +129,8 @@ namespace GhostDesk
         private TextBlock _hideDelayValue;
         private Slider _fadeSlider;
         private TextBlock _fadeValue;
+        private Slider _groupHoverDelaySlider;
+        private TextBlock _groupHoverDelayValue;
         private RadioButton _collapseHoverButtonRadio;
         private RadioButton _collapseHoverRowRadio;
         private Border _collapseButtonCard;
@@ -1925,6 +1927,18 @@ namespace GhostDesk
                 "分区显现与隐身时透明度过渡动画的持续秒数",
                 _fadeSlider,
                 _fadeValue));
+
+            timingStack.Children.Add(CreateRowDivider());
+
+            int groupHoverDelay = _config.GroupHoverOpenDelayMs ?? AppConfig.DefaultGroupHoverOpenDelayMs;
+            _groupHoverDelaySlider = CreateSlider(0, 1500, groupHoverDelay, 20, 100, 20);
+            _groupHoverDelayValue = CreateValuePillText(FormatGroupHoverDelay(groupHoverDelay));
+            _groupHoverDelaySlider.ValueChanged += GroupHoverDelay_Changed;
+            timingStack.Children.Add(CreateFullSliderRow(
+                "分组悬停展开延迟",
+                "鼠标停留在分区内图标分组上多久后自动展开（调大更便于直接拖动分组）",
+                _groupHoverDelaySlider,
+                _groupHoverDelayValue));
 
             timingCard.Child = timingStack;
             page.Children.Add(timingCard);
@@ -4563,6 +4577,37 @@ namespace GhostDesk
 
             _config.FadeSeconds = Math.Round(e.NewValue, 1);
             _fadeValue.Text = _config.FadeSeconds.ToString("0.#") + " 秒";
+            ConfigStore.Save(_config);
+        }
+
+        private static string FormatGroupHoverDelay(int delayMs)
+        {
+            return delayMs <= 0 ? "0 毫秒（立即）" : (delayMs.ToString() + " 毫秒");
+        }
+
+        private void GroupHoverDelay_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+        {
+            if (_groupHoverDelayValue == null)
+            {
+                return;
+            }
+
+            int delayMs = (int)Math.Round(e.NewValue / 20.0) * 20;
+            if (delayMs < 0)
+            {
+                delayMs = 0;
+            }
+            else if (delayMs > 1500)
+            {
+                delayMs = 1500;
+            }
+
+            _config.GroupHoverOpenDelayMs = delayMs;
+            _groupHoverDelayValue.Text = FormatGroupHoverDelay(delayMs);
+            if (_desktop != null)
+            {
+                _desktop.ApplyGroupHoverOpenDelay();
+            }
             ConfigStore.Save(_config);
         }
 

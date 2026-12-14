@@ -1,6 +1,6 @@
 # STATE —— 唯一事实源
 
-最后更新：2026-12-15 01:51 by Antigravity/分组支持标题栏拖拽移动与悬停防误触
+最后更新：2026-12-15 01:57 by Antigravity/修复标题栏拖拽交接并新增悬停延迟设置
 
 > 规矩：动任何文件之前先读这份；要走的时候把这份补上。多个 Agent、多个会话同时开的时候，靠下面的「占用」和「会话登记」两张表不打架。
 
@@ -25,6 +25,7 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 
 | 会话 | 管什么 | 最后活动 | 备注 |
 |---|---|---|---|
+| ~~Antigravity / 修复标题栏拖拽交接并新增悬停延迟设置（已收工）~~ | `src\AppConfig.cs`、`DesktopWindow.cs`、`RegionControl.cs`、`SettingsWindow.cs`、`STATE.md` | 2026-12-15 01:57 | 修复标题栏拖拽交接坐标失真与悬停闪框 + 设置页新增分组悬停展开延迟滑块（34+20测试通过） |
 | ~~Antigravity / 分组支持标题栏拖拽移动与悬停防误触（已收工）~~ | `src\GroupFolderWindow.cs`、`src\RegionControl.cs`、`STATE.md` | 2026-12-15 01:51 | 弹窗标题栏拖拽交接移动分组 + 悬停展开调至380ms（0警告，34+17测试通过） |
 | ~~Antigravity / 分组弹窗隐形滚动条与宽高修正（已收工）~~ | `src\GroupFolderWindow.cs`、`STATE.md` | 2026-12-15 01:48 | 隐藏右侧滚动条+修正宽高+统一单份测试版（34+17测试通过） |
 | ~~Antigravity / 分组弹窗原地展开与移开即收（已收工）~~ | `src\GroupFolderWindow.cs`、`src\RegionControl.cs`、`STATE.md` | 2026-12-15 01:45 | 分组弹窗原地居中展开+背景虚化+鼠标移开立即收起（0警告，34+17测试通过） |
@@ -49,6 +50,8 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 ## 最近改动
 
 > 每条格式：〔时间〕Agent/会话 做了什么 → 结论落在 路径。历史条目按原样保留，不追溯。
+
+- 〔2026-12-15 01:57〕Antigravity/修复标题栏拖拽交接并新增悬停延迟设置 修复分组标题栏拖拽交接异常并开放悬停延迟设置：①定位 `StartGroupDragFromPopup` 怪异根因：`CloseOpenGroupWindow()` 触发 `popup.Closed` 同步执行 `RefreshItems()` 销毁了已布局控件导致 `BeginInternalDrag` 采样到 `(0,0)`；新增 `_suppressRefreshOnGroupClose` 在拖拽交接关闭期间跳过重建，同时将抓取偏移锚定 `(w*0.5, h*0.35)` 并立刻 `UpdateDragPointer`，且在 `DesktopItemControl.Control_MouseEnter` 中过滤拖动期间对兄弟图标的悬停高亮闪框；②`AppConfig` 新增 `GroupHoverOpenDelayMs`（`int?`，默认 380、范围 0..1500 ms，注意未复用上限 100 的 `FormatInt`），`SettingsWindow`「隐身与交互」页新增「分组悬停展开延迟」滑块即时落盘并通过 `DesktopWindow.ApplyGroupHoverOpenDelay()` 实时生效；34 项回归 + 20 项分组专项全通过，同步刷新 `.testdata\drag-preview\GhostDesk-DragTest.exe` 与 `.testdata\ui-preview\GhostDesk-FullTest.exe`（未触碰 `bin\GhostDesk.exe`） → 结论落在 `src\AppConfig.cs`、`src\DesktopWindow.cs`、`src\RegionControl.cs`、`src\SettingsWindow.cs`、`STATE.md`。
 
 - 〔2026-12-15 01:51〕Antigravity/分组支持标题栏拖拽移动与悬停防误触 解决分组悬停展开后拖动分组方格冲突：①`GroupFolderWindow` 顶部标题栏支持「单击标题/✎重命名、按住拖动交接移动分组」：`headerBar` 捕获拖动超过系统阈值时释放捕获并回调 `RegionControl.StartGroupDragFromPopup`，自动收起弹窗并接管为分组方格 `BeginInternalDrag` 随光标拖动换位或跨区移动；②`RegionControl._groupHoverOpenTimer` 延迟由 180ms 调至 380ms，留出直接按住未展开方格拖走的操作窗口；0 警告编译通过，34 项回归 + 17 项分组专项全通过，同步刷新单份 `.testdata\drag-preview\GhostDesk-DragTest.exe` 与 `.testdata\ui-preview\GhostDesk-FullTest.exe`（未触碰 `bin\GhostDesk.exe`） → 结论落在 `src\GroupFolderWindow.cs`、`src\RegionControl.cs`、`STATE.md`。
 

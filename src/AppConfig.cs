@@ -450,6 +450,11 @@ namespace GhostDesk
         [DataMember]
         public string CollapseHoverTrigger { get; set; }
 
+        public const int DefaultGroupHoverOpenDelayMs = 380;
+
+        [DataMember]
+        public int? GroupHoverOpenDelayMs { get; set; }
+
         [DataMember]
         public string Mode { get; set; }
 
@@ -716,6 +721,10 @@ namespace GhostDesk
                     sb.AppendLine("  \"SafeInsetRight\": " + FormatInset(config.SafeInsetRight) + ",");
                     sb.AppendLine("  \"EnableAutoReplace\": " + (config.EnableAutoReplace == true ? "true" : "false") + ",");
                     sb.AppendLine("  \"CollapseHoverTrigger\": \"" + Escape(config.CollapseHoverTrigger) + "\",");
+                    int groupHoverDelay = config.GroupHoverOpenDelayMs.HasValue
+                        ? Math.Max(0, Math.Min(1500, config.GroupHoverOpenDelayMs.Value))
+                        : AppConfig.DefaultGroupHoverOpenDelayMs;
+                    sb.AppendLine("  \"GroupHoverOpenDelayMs\": " + groupHoverDelay.ToString(CultureInfo.InvariantCulture) + ",");
                     sb.AppendLine("  \"Mode\": \"" + Escape(config.Mode) + "\",");
                     sb.AppendLine("  \"Regions\": [");
 
@@ -1270,6 +1279,7 @@ namespace GhostDesk
             config.EnableSnap = true;
             config.EnableAutoReplace = true;
             config.CollapseHoverTrigger = AppConfig.CollapseHoverButton;
+            config.GroupHoverOpenDelayMs = AppConfig.DefaultGroupHoverOpenDelayMs;
             config.Mode = AppConfig.ModeRegions;
             config.Regions = new List<RegionConfig>();
 
@@ -1434,6 +1444,18 @@ namespace GhostDesk
             else
             {
                 config.CollapseHoverTrigger = config.CollapseHoverTrigger.ToLowerInvariant();
+            }
+            if (!config.GroupHoverOpenDelayMs.HasValue)
+            {
+                config.GroupHoverOpenDelayMs = AppConfig.DefaultGroupHoverOpenDelayMs;
+            }
+            else if (config.GroupHoverOpenDelayMs.Value < 0)
+            {
+                config.GroupHoverOpenDelayMs = 0;
+            }
+            else if (config.GroupHoverOpenDelayMs.Value > 1500)
+            {
+                config.GroupHoverOpenDelayMs = 1500;
             }
             config.Mode = AppConfig.ModeRegions;
             if (config.Regions == null)

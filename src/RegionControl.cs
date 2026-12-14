@@ -120,6 +120,8 @@ namespace GhostDesk
         private GroupFolderWindow _openGroupWindow;
         private DispatcherTimer _groupHoverOpenTimer;
         private DesktopItemControl _pendingHoverGroupControl;
+        private int _groupHoverOpenDelayMs = AppConfig.DefaultGroupHoverOpenDelayMs;
+        private bool _suppressRefreshOnGroupClose;
         private const double InternalDragExitMargin = 12.0;
         private const double ReorderHysteresis = 8.0;
         private const double ReorderSlideDurationMs = 175.0;
@@ -370,6 +372,24 @@ namespace GhostDesk
             else
             {
                 _collapseHoverTrigger = AppConfig.CollapseHoverRow;
+            }
+        }
+
+        public void SetGroupHoverOpenDelayMs(int delayMs)
+        {
+            if (delayMs < 0)
+            {
+                delayMs = 0;
+            }
+            else if (delayMs > 1500)
+            {
+                delayMs = 1500;
+            }
+
+            _groupHoverOpenDelayMs = delayMs;
+            if (_groupHoverOpenTimer != null)
+            {
+                _groupHoverOpenTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(15, _groupHoverOpenDelayMs));
             }
         }
 
@@ -4287,14 +4307,24 @@ namespace GhostDesk
             }
 
             CancelPendingGroupHover();
+            if (_groupHoverOpenDelayMs <= 0)
+            {
+                OpenGroupFolder(control.Model, true);
+                return;
+            }
+
             _pendingHoverGroupControl = control;
             if (_groupHoverOpenTimer == null)
             {
                 _groupHoverOpenTimer = new DispatcherTimer
                 {
-                    Interval = TimeSpan.FromMilliseconds(380)
+                    Interval = TimeSpan.FromMilliseconds(_groupHoverOpenDelayMs)
                 };
                 _groupHoverOpenTimer.Tick += GroupHoverOpenTimer_Tick;
+            }
+            else
+            {
+                _groupHoverOpenTimer.Interval = TimeSpan.FromMilliseconds(_groupHoverOpenDelayMs);
             }
             _groupHoverOpenTimer.Start();
         }
@@ -4388,7 +4418,16 @@ namespace GhostDesk
         internal void StartGroupDragFromPopup(DesktopItem group, Point screenPoint)
         {
             CancelPendingGroupHover();
-            CloseOpenGroupWindow();
+            _suppressRefreshOnGroupClose = true;
+            try
+            {
+                CloseOpenGroupWindow();
+            }
+            finally
+            {
+                _suppressRefreshOnGroupClose = false;
+            }
+
             if (group == null || !group.IsGroup || _itemsHost == null)
             {
                 return;
@@ -4415,9 +4454,7 @@ namespace GhostDesk
             {
                 double w = targetControl.ActualWidth > 0 ? targetControl.ActualWidth : 82.0;
                 double h = targetControl.ActualHeight > 0 ? targetControl.ActualHeight : 94.0;
-                _internalDragGrabOffset = new Point(
-                    Math.Max(8.0, Math.Min(w - 8.0, _internalDragGrabOffset.X)),
-                    Math.Max(8.0, Math.Min(h - 8.0, _internalDragGrabOffset.Y)));
+                _internalDragGrabOffset = new Point(w * 0.5, h * 0.35);
                 UpdateDragPointer(screenPoint);
             }
         }
@@ -4554,8 +4591,11 @@ namespace GhostDesk
                     _itemsHost.Opacity = 1.0;
                 }
                 EndModalDialog();
-                RefreshItems();
-                NotifyChanged();
+                if (!_suppressRefreshOnGroupClose)
+                {
+                    RefreshItems();
+                    NotifyChanged();
+                }
             };
             popup.Show();
             if (!openedByHover)
@@ -6251,6 +6291,12 @@ namespace GhostDesk
 
         private void Control_MouseEnter(object sender, MouseEventArgs e)
         {
+            RegionControl owner = FindAncestor<RegionControl>();
+            if (owner != null && owner.IsInternalDragActive)
+            {
+                return;
+            }
+
             _inner.Background = new SolidColorBrush(Color.FromArgb(42, 255, 255, 255));
             if (_model != null && _model.IsGroup && GroupHoverEntered != null)
             {
