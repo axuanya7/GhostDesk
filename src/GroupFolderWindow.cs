@@ -60,7 +60,6 @@ namespace GhostDesk
         private int _modalDepth;
 
         private DispatcherTimer _hoverWatchTimer;
-        private long _outsideSinceTicks;
 
         internal DesktopItem GroupModel
         {
@@ -123,6 +122,7 @@ namespace GhostDesk
             SourceInitialized += delegate { PositionNearAnchor(); };
             Loaded += delegate { StartHoverWatch(); };
             Closed += delegate { StopHoverWatch(); CancelChildDrag(); };
+            MouseLeave += Window_MouseLeave;
             PreviewKeyDown += Window_PreviewKeyDown;
             Deactivated += Window_Deactivated;
             DragOver += Window_DragOver;
@@ -332,6 +332,7 @@ namespace GhostDesk
             _rootGrid.Children.Add(_dragLayer);
 
             _outerCard.Child = _rootGrid;
+            _outerCard.MouseLeave += Window_MouseLeave;
             Content = _outerCard;
         }
 
@@ -577,74 +578,63 @@ namespace GhostDesk
             double workTop = screenWork.Top / dpiY;
             double workRight = screenWork.Right / dpiX;
             double workBottom = screenWork.Bottom / dpiY;
-            double workCenterX = (workLeft + workRight) * 0.5;
 
             double cardW = Width - OuterShadowMargin * 2.0;
             double cardH = Height - OuterShadowMargin * 2.0;
-            const double gap = 6.0;
-
-            double regLeft = _parentRegionScreenRect.Left / dpiX;
-            double regTop = _parentRegionScreenRect.Top / dpiY;
-            double regRight = _parentRegionScreenRect.Right / dpiX;
-            double regBottom = _parentRegionScreenRect.Bottom / dpiY;
-            double regCenterX = (regLeft + regRight) * 0.5;
-
-            double anchorTopDip = _anchorScreenRect.Top / dpiY;
             double anchorCenterXDip = anchorCenterX / dpiX;
-            double alignedTop = Math.Max(workTop + 8.0,
-                Math.Min(workBottom - cardH - 8.0, anchorTopDip - 36.0));
+            double anchorCenterYDip = anchorCenterY / dpiY;
 
-            double cardLeft;
-            double cardTop = alignedTop;
-
-            if (_parentRegionScreenRect.Width > 10 && _parentRegionScreenRect.Height > 10)
-            {
-                bool preferLeft = regCenterX > workCenterX;
-                double leftCandidate = regLeft - gap - cardW;
-                double rightCandidate = regRight + gap;
-
-                if (preferLeft && leftCandidate >= workLeft + 8.0)
-                {
-                    cardLeft = leftCandidate;
-                }
-                else if (!preferLeft && rightCandidate + cardW <= workRight - 8.0)
-                {
-                    cardLeft = rightCandidate;
-                }
-                else if (leftCandidate >= workLeft + 8.0)
-                {
-                    cardLeft = leftCandidate;
-                }
-                else if (rightCandidate + cardW <= workRight - 8.0)
-                {
-                    cardLeft = rightCandidate;
-                }
-                else if (regBottom + gap + cardH <= workBottom - 8.0)
-                {
-                    cardTop = regBottom + gap;
-                    cardLeft = Math.Max(workLeft + 8.0,
-                        Math.Min(workRight - cardW - 8.0, anchorCenterXDip - cardW * 0.5));
-                }
-                else if (regTop - gap - cardH >= workTop + 8.0)
-                {
-                    cardTop = regTop - gap - cardH;
-                    cardLeft = Math.Max(workLeft + 8.0,
-                        Math.Min(workRight - cardW - 8.0, anchorCenterXDip - cardW * 0.5));
-                }
-                else
-                {
-                    cardLeft = Math.Max(workLeft + 8.0,
-                        Math.Min(workRight - cardW - 8.0, anchorCenterXDip - cardW * 0.5));
-                }
-            }
-            else
-            {
-                cardLeft = Math.Max(workLeft + 8.0,
-                    Math.Min(workRight - cardW - 8.0, anchorCenterXDip - cardW * 0.5));
-            }
+            double cardLeft = Math.Max(workLeft + 8.0,
+                Math.Min(workRight - cardW - 8.0, anchorCenterXDip - cardW * 0.5));
+            double cardTop = Math.Max(workTop + 8.0,
+                Math.Min(workBottom - cardH - 8.0, anchorCenterYDip - cardH * 0.5));
 
             Left = cardLeft - OuterShadowMargin;
             Top = cardTop - OuterShadowMargin;
+        }
+
+        private bool IsInlineRenaming()
+        {
+            return _renameBox != null && _renameBox.Visibility == Visibility.Visible;
+        }
+
+        private bool IsCursorInsideCard(Point screenPoint, double tolerance)
+        {
+            if (_outerCard == null || _outerCard.ActualWidth <= 0 || _outerCard.ActualHeight <= 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                Point local = _outerCard.PointFromScreen(screenPoint);
+                return local.X >= -tolerance &&
+                       local.X <= _outerCard.ActualWidth + tolerance &&
+                       local.Y >= -tolerance &&
+                       local.Y <= _outerCard.ActualHeight + tolerance;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void Window_MouseLeave(object sender, MouseEventArgs e)
+        {
+            if (!IsLoaded ||
+                _draggingActive ||
+                _modalDepth > 0 ||
+                HasAnyOpenChildMenu() ||
+                IsInlineRenaming())
+            {
+                return;
+            }
+
+            System.Drawing.Point cursor = System.Windows.Forms.Cursor.Position;
+            if (!IsCursorInsideCard(new Point(cursor.X, cursor.Y), 2.0))
+            {
+                SafeClose();
+            }
         }
 
         private void StartHoverWatch()
@@ -654,10 +644,9 @@ namespace GhostDesk
                 return;
             }
 
-            _outsideSinceTicks = 0;
             _hoverWatchTimer = new DispatcherTimer
             {
-                Interval = TimeSpan.FromMilliseconds(90)
+                Interval = TimeSpan.FromMilliseconds(45)
             };
             _hoverWatchTimer.Tick += HoverWatch_Tick;
             _hoverWatchTimer.Start();
@@ -675,40 +664,19 @@ namespace GhostDesk
 
         private void HoverWatch_Tick(object sender, EventArgs e)
         {
-            if (_draggingActive ||
+            if (!IsLoaded ||
+                _outerCard == null ||
+                _outerCard.ActualWidth <= 0 ||
+                _draggingActive ||
                 _modalDepth > 0 ||
                 HasAnyOpenChildMenu() ||
-                (_renameBox != null && _renameBox.Visibility == Visibility.Visible))
+                IsInlineRenaming())
             {
-                _outsideSinceTicks = 0;
                 return;
             }
 
             System.Drawing.Point cursor = System.Windows.Forms.Cursor.Position;
-            Point screenPoint = new Point(cursor.X, cursor.Y);
-
-            bool insidePopup = !IsOutsideWindow(screenPoint, 4.0);
-            bool insideParentRegion = _parentRegionScreenRect.Width > 0 &&
-                screenPoint.X >= _parentRegionScreenRect.Left - 8.0 &&
-                screenPoint.X <= _parentRegionScreenRect.Right + 8.0 &&
-                screenPoint.Y >= _parentRegionScreenRect.Top - 8.0 &&
-                screenPoint.Y <= _parentRegionScreenRect.Bottom + 8.0;
-
-            if (insidePopup || insideParentRegion)
-            {
-                _outsideSinceTicks = 0;
-                return;
-            }
-
-            long now = Stopwatch.GetTimestamp();
-            if (_outsideSinceTicks == 0)
-            {
-                _outsideSinceTicks = now;
-                return;
-            }
-
-            long elapsedTicks = (now - _outsideSinceTicks) * TimeSpan.TicksPerSecond / Stopwatch.Frequency;
-            if (TimeSpan.FromTicks(elapsedTicks).TotalMilliseconds >= 320.0)
+            if (!IsCursorInsideCard(new Point(cursor.X, cursor.Y), 4.0))
             {
                 SafeClose();
             }

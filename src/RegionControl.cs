@@ -4247,6 +4247,12 @@ namespace GhostDesk
 
         private void CloseOpenGroupWindow()
         {
+            if (_itemsHost != null)
+            {
+                _itemsHost.Effect = null;
+                _itemsHost.Opacity = 1.0;
+            }
+
             if (_openGroupWindow != null)
             {
                 try
@@ -4286,7 +4292,7 @@ namespace GhostDesk
             {
                 _groupHoverOpenTimer = new DispatcherTimer
                 {
-                    Interval = TimeSpan.FromMilliseconds(220)
+                    Interval = TimeSpan.FromMilliseconds(180)
                 };
                 _groupHoverOpenTimer.Tick += GroupHoverOpenTimer_Tick;
             }
@@ -4489,12 +4495,22 @@ namespace GhostDesk
             }
 
             _openGroupWindow = popup;
+            if (_itemsHost != null)
+            {
+                _itemsHost.Effect = new BlurEffect { Radius = 10.0 };
+                _itemsHost.Opacity = 0.22;
+            }
             BeginModalDialog();
             popup.Closed += delegate
             {
                 if (ReferenceEquals(_openGroupWindow, popup))
                 {
                     _openGroupWindow = null;
+                }
+                if (_itemsHost != null)
+                {
+                    _itemsHost.Effect = null;
+                    _itemsHost.Opacity = 1.0;
                 }
                 EndModalDialog();
                 RefreshItems();
@@ -5284,7 +5300,7 @@ namespace GhostDesk
             BorderThickness = new Thickness(0);
             CornerRadius = new CornerRadius(8);
             Cursor = Cursors.Hand;
-            ToolTip = GetDisplayName();
+            ToolTip = _model.IsGroup ? null : GetDisplayName();
             ContextMenu = BuildMenu();
 
             BuildUi();
