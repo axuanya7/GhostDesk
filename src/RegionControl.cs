@@ -36,7 +36,40 @@ namespace GhostDesk
 
         private WrapPanel _itemsHost;
         private ScrollViewer _itemsScroll;
+        private Grid _shellGrid;
+        private Border _surfaceBorder;
         private Grid _rootGrid;
+        private Thickness _contentPadding = new Thickness(7);
+        private static readonly BitmapCache FadeBitmapCache = CreateFrozenBitmapCache();
+        private static readonly BlurEffect GroupBackdropBlur = CreateFrozenGroupBlur();
+        private static readonly DropShadowEffect InternalDragGhostShadow = CreateFrozenDragGhostShadow();
+
+        private static BitmapCache CreateFrozenBitmapCache()
+        {
+            BitmapCache cache = new BitmapCache { EnableClearType = true };
+            cache.Freeze();
+            return cache;
+        }
+
+        private static BlurEffect CreateFrozenGroupBlur()
+        {
+            BlurEffect blur = new BlurEffect { Radius = 10.0 };
+            blur.Freeze();
+            return blur;
+        }
+
+        private static DropShadowEffect CreateFrozenDragGhostShadow()
+        {
+            DropShadowEffect shadow = new DropShadowEffect
+            {
+                Color = Colors.Black,
+                BlurRadius = 14,
+                ShadowDepth = 5,
+                Opacity = 0.28
+            };
+            shadow.Freeze();
+            return shadow;
+        }
         private RowDefinition _firstRow;
         private RowDefinition _secondRow;
         private ColumnDefinition _firstColumn;
@@ -93,6 +126,9 @@ namespace GhostDesk
 
         /// <summary>打开「外观材质」编辑窗口的回调。</summary>
         private Action<RegionConfig> _materialEditor;
+
+        /// <summary>子项文件重命名后同步到一键启动列表的回调。</summary>
+        private Action<string, string, string> _itemRenamedCallback;
 
         /// <summary>是否放出「外观材质」入口（材质功能验收后再置为 true）。</summary>
         private static readonly bool MaterialUiEnabled = true;
@@ -213,6 +249,19 @@ namespace GhostDesk
         {
             _materialEditor = editor;
         }
+
+        public void SetItemRenamedCallback(Action<string, string, string> callback)
+        {
+            _itemRenamedCallback = callback;
+        }
+
+        internal void NotifyItemPathRenamed(string oldPath, string newPath, string newName)
+        {
+            if (_itemRenamedCallback != null)
+            {
+                _itemRenamedCallback(oldPath, newPath, newName);
+            }
+        }
         public void SetResizeSnapping(
             Func<RegionControl, double, double, Size> snapProvider,
             Action<RegionControl> endedCallback)
@@ -264,9 +313,7 @@ namespace GhostDesk
         {
             get
             {
-                return _opacityAnimationRunning ||
-                    !_hidden ||
-                    Opacity > 0.001;
+                return _opacityAnimationRunning;
             }
         }
 
@@ -339,17 +386,20 @@ namespace GhostDesk
             Canvas.SetTop(this, model.Y);
 
             AllowDrop = true;
-            ClipToBounds = true;
+            ClipToBounds = false;
             SnapsToDevicePixels = true;
             Focusable = false;
             FocusVisualStyle = null;
             Opacity = 1.0;
-            BorderThickness = new Thickness(1);
+            BorderThickness = new Thickness(0);
             CornerRadius = new CornerRadius(16);
-            Padding = new Thickness(7);
-            ApplyMaterial(null);
+            Padding = new Thickness(0);
+            Background = Brushes.Transparent;
+            BorderBrush = null;
+            Effect = null;
 
             BuildUi();
+            ApplyMaterial(null);
 
             // 启动时按保存的收纳状态还原
             _collapsed = model.Collapsed;
@@ -723,10 +773,11 @@ namespace GhostDesk
         public void SetHidden(bool hidden, double fadeSeconds)
         {
             double target = hidden ? HiddenOpacity : 1.0;
+            Visibility targetVisibility = hidden ? Visibility.Hidden : Visibility.Visible;
             if (_hidden == hidden)
             {
                 if (_opacityAnimationRunning ||
-                    Math.Abs(Opacity - target) < 0.001)
+                    (Math.Abs(Opacity - target) < 0.001 && Visibility == targetVisibility))
                 {
                     return;
                 }
@@ -737,13 +788,30 @@ namespace GhostDesk
 
             _hidden = hidden;
             IsHitTestVisible = !hidden;
+
+            if (!hidden)
+            {
+                Visibility = Visibility.Visible;
+            }
+
+            if (fadeSeconds <= 0.001)
+            {
+                CacheMode = null;
+                Opacity = target;
+                _opacityAnimationRunning = false;
+                Visibility = targetVisibility;
+                return;
+            }
+
             _opacityAnimationRunning = true;
+            CacheMode = FadeBitmapCache;
 
             DoubleAnimation animation = new DoubleAnimation(
                 target,
                 TimeSpan.FromSeconds(fadeSeconds));
             animation.FillBehavior = FillBehavior.HoldEnd;
             animation.EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut };
+            Timeline.SetDesiredFrameRate(animation, 60);
             animation.Completed += delegate
             {
                 if (generation != _opacityAnimationGeneration)
@@ -752,8 +820,13 @@ namespace GhostDesk
                 }
 
                 BeginAnimation(OpacityProperty, null);
+                CacheMode = null;
                 Opacity = target;
                 _opacityAnimationRunning = false;
+                if (hidden)
+                {
+                    Visibility = Visibility.Hidden;
+                }
             };
             BeginAnimation(OpacityProperty, animation);
         }
@@ -786,6 +859,7 @@ namespace GhostDesk
             _header.MouseMove += Header_MouseMove;
             _header.MouseEnter += Header_MouseEnter;
             _header.MouseLeave += Child_MouseLeave;
+            _header.LostMouseCapture += delegate { if (_moving) { FinishRegionMove(); } };
 
             Grid headerGrid = new Grid();
             headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -918,7 +992,20 @@ namespace GhostDesk
             Grid.SetColumnSpan(_resizeGrip, 2);
             _rootGrid.Children.Add(_resizeGrip);
 
-            Child = _rootGrid;
+            _shellGrid = new Grid();
+            _surfaceBorder = new Border
+            {
+                CornerRadius = new CornerRadius(16),
+                BorderThickness = new Thickness(1),
+                SnapsToDevicePixels = true
+            };
+            _shellGrid.Children.Add(_surfaceBorder);
+
+            _rootGrid.Margin = _contentPadding;
+            _rootGrid.ClipToBounds = true;
+            _shellGrid.Children.Add(_rootGrid);
+
+            Child = _shellGrid;
             ContextMenu = BuildRegionMenu();
             RefreshLaunchButton();
             RefreshItems();
@@ -1316,7 +1403,7 @@ namespace GhostDesk
         {
             try
             {
-                string path = ItemStorage.CreateUniqueItemPath(
+                string path = ItemStorage.CreateUniqueDesktopItemPath(
                     baseName,
                     extension,
                     isFolder);
@@ -1495,6 +1582,11 @@ namespace GhostDesk
 
         public void ReleaseInteractionState()
         {
+            CancelPendingGroupHover();
+            CloseOpenGroupWindow();
+            StopCollapseWatch();
+            CancelReorderFrame();
+
             if (_renameBox != null)
             {
                 CancelRename();
@@ -1651,7 +1743,6 @@ namespace GhostDesk
 
             KeepDockedEdgeAfterResize(previousWidth, previousHeight);
 
-            RefreshItems();
             NotifyLayoutChanged();
         }
 
@@ -1766,10 +1857,9 @@ namespace GhostDesk
                 : 34.0;
             Height = Math.Ceiling(
                 headerHeight +
-                Padding.Top +
-                Padding.Bottom +
-                BorderThickness.Top +
-                BorderThickness.Bottom +
+                _contentPadding.Top +
+                _contentPadding.Bottom +
+                2.0 +
                 6.0);
         }
 
@@ -1911,7 +2001,7 @@ namespace GhostDesk
             double hostHeight = ActualHeight > 1.0
                 ? ActualHeight
                 : (!double.IsNaN(Height) && Height > 1.0 ? Height : _expandedHeight);
-            _titleText.MaxWidth = Math.Max(48.0, hostHeight - Padding.Top - Padding.Bottom - 44.0);
+            _titleText.MaxWidth = Math.Max(48.0, hostHeight - _contentPadding.Top - _contentPadding.Bottom - 44.0);
         }
 
         private void ConfigureDockStructure(
@@ -1920,9 +2010,13 @@ namespace GhostDesk
             bool right,
             bool verticalCollapsed)
         {
-            Padding = vertical
+            _contentPadding = vertical
                 ? new Thickness(4)
                 : new Thickness(7);
+            if (_rootGrid != null)
+            {
+                _rootGrid.Margin = _contentPadding;
+            }
             _itemsScroll.Visibility = _collapsed
                 ? Visibility.Collapsed
                 : Visibility.Visible;
@@ -2213,7 +2307,10 @@ namespace GhostDesk
             }
 
             int count = _model.GetValidLaunchItemCount();
-            _launchButton.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            bool verticalCollapsed = _collapsed && IsVerticalDock();
+            _launchButton.Visibility = !verticalCollapsed && count > 0
+                ? Visibility.Visible
+                : Visibility.Collapsed;
             _launchButton.ToolTip = count > 0 ? "一键启动（" + count + " 项）" : "一键启动";
         }
 
@@ -3146,13 +3243,7 @@ namespace GhostDesk
             ghostTransforms.Children.Add(_internalDragGhostMotion);
             ghost.RenderTransformOrigin = new Point(0.5, 0.5);
             ghost.RenderTransform = ghostTransforms;
-            ghost.Effect = new DropShadowEffect
-            {
-                Color = Colors.Black,
-                BlurRadius = 14,
-                ShadowDepth = 5,
-                Opacity = 0.28
-            };
+            ghost.Effect = InternalDragGhostShadow;
 
             _internalDragGhost = ghost;
             _internalDragGhostMotion = ghost.RenderTransform as TranslateTransform ??
@@ -3169,12 +3260,26 @@ namespace GhostDesk
         {
             PreviewMouseMove += InternalDrag_PreviewMouseMove;
             PreviewMouseLeftButtonUp += InternalDrag_PreviewMouseLeftButtonUp;
+            LostMouseCapture += InternalDrag_LostMouseCapture;
         }
 
         private void DetachInternalDragInputHandlers()
         {
             PreviewMouseMove -= InternalDrag_PreviewMouseMove;
             PreviewMouseLeftButtonUp -= InternalDrag_PreviewMouseLeftButtonUp;
+            LostMouseCapture -= InternalDrag_LostMouseCapture;
+        }
+
+        private void InternalDrag_LostMouseCapture(object sender, MouseEventArgs e)
+        {
+            if (_internalDragActive &&
+                !_oleTransferRunning &&
+                !_oleFallbackPending &&
+                !_oleTransferQueued &&
+                Mouse.LeftButton != MouseButtonState.Pressed)
+            {
+                EndInternalDrag();
+            }
         }
 
         private void InternalDrag_PreviewMouseMove(object sender, MouseEventArgs e)
@@ -4517,13 +4622,17 @@ namespace GhostDesk
             }
 
             bool showExtensions = ShouldShowExtensions();
+            bool groupMutated = false;
+            Brush regionBg = _surfaceBorder != null ? _surfaceBorder.Background : Background;
+            Brush regionBorder = _surfaceBorder != null ? _surfaceBorder.BorderBrush : BorderBrush;
+            Effect regionEffect = _surfaceBorder != null ? _surfaceBorder.Effect : Effect;
             GroupFolderWindow popup = new GroupFolderWindow(
                 group,
                 anchorRect,
                 parentRect,
-                Background,
-                BorderBrush,
-                Effect,
+                regionBg,
+                regionBorder,
+                regionEffect,
                 openedByHover,
                 delegate(DesktopItem child)
                 {
@@ -4534,37 +4643,52 @@ namespace GhostDesk
                 },
                 delegate(DesktopItem child)
                 {
+                    groupMutated = true;
                     RemoveChildFromGroup(group, child);
                 },
                 ShowItemLocation,
                 delegate(DesktopItem child)
                 {
-                    return RestoreChildFromGroupToDesktop(group, child);
+                    bool ok = RestoreChildFromGroupToDesktop(group, child);
+                    if (ok)
+                    {
+                        groupMutated = true;
+                    }
+                    return ok;
                 },
                 _addToLaunchCallback,
                 _launchTargetsProvider,
                 showExtensions,
                 delegate
                 {
+                    groupMutated = true;
                     RefreshItems();
                     NotifyChanged();
                 },
                 delegate(DesktopItem child)
                 {
+                    groupMutated = true;
                     MoveItemOutOfGroup(group, child);
                 },
                 delegate(string filePath)
                 {
+                    groupMutated = true;
                     AddPathToGroup(group, filePath);
                 },
                 delegate(DesktopItem externalItem)
                 {
-                    return AddExternalItemToGroup(group, externalItem);
+                    bool added = AddExternalItemToGroup(group, externalItem);
+                    if (added)
+                    {
+                        groupMutated = true;
+                    }
+                    return added;
                 },
                 delegate(Point screenPt)
                 {
                     StartGroupDragFromPopup(group, screenPt);
-                });
+                },
+                NotifyItemPathRenamed);
 
             Window owner = Window.GetWindow(this);
             if (owner != null && owner.IsVisible)
@@ -4575,23 +4699,24 @@ namespace GhostDesk
             _openGroupWindow = popup;
             if (_itemsHost != null)
             {
-                _itemsHost.Effect = new BlurEffect { Radius = 10.0 };
+                _itemsHost.Effect = GroupBackdropBlur;
                 _itemsHost.Opacity = 0.22;
             }
             BeginModalDialog();
             popup.Closed += delegate
             {
-                if (ReferenceEquals(_openGroupWindow, popup))
+                bool isCurrentPopup = ReferenceEquals(_openGroupWindow, popup);
+                if (isCurrentPopup)
                 {
                     _openGroupWindow = null;
-                }
-                if (_itemsHost != null)
-                {
-                    _itemsHost.Effect = null;
-                    _itemsHost.Opacity = 1.0;
+                    if (_itemsHost != null)
+                    {
+                        _itemsHost.Effect = null;
+                        _itemsHost.Opacity = 1.0;
+                    }
                 }
                 EndModalDialog();
-                if (!_suppressRefreshOnGroupClose)
+                if (!_suppressRefreshOnGroupClose && groupMutated)
                 {
                     RefreshItems();
                     NotifyChanged();
@@ -5094,9 +5219,21 @@ namespace GhostDesk
                 AppConfig.DefaultMaterialShadow);
 
             // 背景至少留 5%：完全透明会让分区看起来只剩标题栏，也容易点穿到桌面
-            Background = CreateMaterialBackground(preset, Math.Max(5, opacity), tint);
-            BorderBrush = CreateMaterialBorderBrush(preset, border);
-            Effect = CreateMaterialShadow(shadow);
+            Brush bg = CreateMaterialBackground(preset, Math.Max(5, opacity), tint);
+            Brush borderBrush = CreateMaterialBorderBrush(preset, border);
+            Effect shadowEffect = CreateMaterialShadow(shadow);
+            if (_surfaceBorder != null)
+            {
+                _surfaceBorder.Background = bg;
+                _surfaceBorder.BorderBrush = borderBrush;
+                _surfaceBorder.Effect = shadowEffect;
+            }
+            else
+            {
+                Background = bg;
+                BorderBrush = borderBrush;
+                Effect = shadowEffect;
+            }
         }
 
         private static int ResolveMaterialValue(int? regionValue, int? globalValue, int fallback)
@@ -5209,13 +5346,20 @@ namespace GhostDesk
 
         private static Effect CreateMaterialShadow(int shadow)
         {
-            return new DropShadowEffect
+            if (shadow <= 0)
+            {
+                return null;
+            }
+
+            DropShadowEffect effect = new DropShadowEffect
             {
                 Color = Colors.Black,
                 BlurRadius = 24,
                 ShadowDepth = 0,
                 Opacity = Math.Max(0.0, Math.Min(1.0, shadow / 100.0))
             };
+            effect.Freeze();
+            return effect;
         }
 
         private static LinearGradientBrush CreateGlassBrush()
@@ -5335,6 +5479,34 @@ namespace GhostDesk
         private bool _dragTriggeredInPress;
         private bool _oleDragRunning;
         private bool _oleFallbackArmed;
+        private ContextMenu _lazyMenu;
+        private bool _menuBuilt;
+        private bool _menuWired;
+
+        private static readonly SolidColorBrush GroupBoxBgBrush = CreateFrozenBrush(40, 255, 255, 255);
+        private static readonly SolidColorBrush GroupBoxBorderBrush = CreateFrozenBrush(88, 255, 255, 255);
+        private static readonly SolidColorBrush CountPillBgBrush = CreateFrozenBrush(220, 42, 128, 238);
+        private static readonly SolidColorBrush HoverBgBrush = CreateFrozenBrush(42, 255, 255, 255);
+        private static readonly SolidColorBrush MergeHighlightBgBrush = CreateFrozenBrush(56, 72, 148, 255);
+        private static readonly SolidColorBrush MergeHighlightBorderBrush = CreateFrozenBrush(225, 110, 190, 255);
+        private static readonly SolidColorBrush PlaceholderBgBrush = CreateFrozenBrush(26, 255, 255, 255);
+        private static readonly SolidColorBrush PlaceholderBorderBrush = CreateFrozenBrush(92, 255, 255, 255);
+        private static readonly SolidColorBrush DragCloneBgBrush = CreateFrozenBrush(40, 255, 255, 255);
+        private static readonly ScaleTransform MergeHighlightScale = CreateFrozenScaleTransform(1.06, 1.06);
+
+        private static SolidColorBrush CreateFrozenBrush(byte alpha, byte red, byte green, byte blue)
+        {
+            SolidColorBrush brush = new SolidColorBrush(Color.FromArgb(alpha, red, green, blue));
+            brush.Freeze();
+            return brush;
+        }
+
+        private static ScaleTransform CreateFrozenScaleTransform(double scaleX, double scaleY)
+        {
+            ScaleTransform scale = new ScaleTransform(scaleX, scaleY);
+            scale.Freeze();
+            return scale;
+        }
 
         public event Action InteractionStarted;
         public event Action InteractionEnded;
@@ -5344,7 +5516,11 @@ namespace GhostDesk
         internal void SetMoveOutOfGroupCallback(Action<DesktopItem> callback)
         {
             _moveOutOfGroupCallback = callback;
-            ContextMenu = BuildMenu();
+            _menuBuilt = false;
+            if (_lazyMenu != null)
+            {
+                _lazyMenu.Items.Clear();
+            }
         }
 
         public DesktopItem Model
@@ -5382,7 +5558,10 @@ namespace GhostDesk
             CornerRadius = new CornerRadius(8);
             Cursor = Cursors.Hand;
             ToolTip = _model.IsGroup ? null : GetDisplayName();
-            ContextMenu = BuildMenu();
+            _lazyMenu = new ContextMenu();
+            _lazyMenu.StaysOpen = false;
+            ContextMenu = _lazyMenu;
+            ContextMenuOpening += Control_ContextMenuOpening;
 
             BuildUi();
             MouseEnter += Control_MouseEnter;
@@ -5416,8 +5595,8 @@ namespace GhostDesk
                 Border groupBox = new Border
                 {
                     CornerRadius = new CornerRadius(11),
-                    Background = new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)),
-                    BorderBrush = new SolidColorBrush(Color.FromArgb(88, 255, 255, 255)),
+                    Background = GroupBoxBgBrush,
+                    BorderBrush = GroupBoxBorderBrush,
                     BorderThickness = new Thickness(1),
                     Padding = new Thickness(4)
                 };
@@ -5460,7 +5639,7 @@ namespace GhostDesk
                 {
                     Border countPill = new Border
                     {
-                        Background = new SolidColorBrush(Color.FromArgb(220, 42, 128, 238)),
+                        Background = CountPillBgBrush,
                         CornerRadius = new CornerRadius(6),
                         Padding = new Thickness(4, 0, 4, 0),
                         HorizontalAlignment = HorizontalAlignment.Right,
@@ -5512,16 +5691,45 @@ namespace GhostDesk
             Child = _inner;
         }
 
-        private ContextMenu BuildMenu()
+        private void Control_ContextMenuOpening(object sender, ContextMenuEventArgs e)
         {
-            if (_model.IsGroup)
+            EnsureMenuBuilt();
+        }
+
+        internal void EnsureMenuBuilt()
+        {
+            if (_lazyMenu == null)
             {
-                return BuildGroupMenu();
+                return;
             }
 
-            ContextMenu menu = new ContextMenu();
-            menu.StaysOpen = false;
-            GlassTheme.ApplyContextMenuStyle(menu);
+            if (!_menuWired)
+            {
+                _menuWired = true;
+                GlassTheme.ApplyContextMenuStyle(_lazyMenu);
+                _lazyMenu.Opened += delegate { if (InteractionStarted != null) { InteractionStarted(); } };
+                _lazyMenu.Closed += delegate { if (InteractionEnded != null) { InteractionEnded(); } };
+            }
+
+            if (_menuBuilt)
+            {
+                return;
+            }
+
+            _lazyMenu.Items.Clear();
+            if (_model.IsGroup)
+            {
+                PopulateGroupMenu(_lazyMenu);
+            }
+            else
+            {
+                PopulateMenu(_lazyMenu);
+            }
+            _menuBuilt = true;
+        }
+
+        private void PopulateMenu(ContextMenu menu)
+        {
             MenuItem restore = null;
 
             MenuItem open = new MenuItem { Header = "打开" };
@@ -5629,19 +5837,10 @@ namespace GhostDesk
                 menu.Opened += delegate { populate(); };
                 menu.Items.Add(moveToGroup);
             }
-
-            menu.Opened += delegate { if (InteractionStarted != null) { InteractionStarted(); } };
-            menu.Closed += delegate { if (InteractionEnded != null) { InteractionEnded(); } };
-
-            return menu;
         }
 
-        private ContextMenu BuildGroupMenu()
+        private void PopulateGroupMenu(ContextMenu menu)
         {
-            ContextMenu menu = new ContextMenu();
-            menu.StaysOpen = false;
-            GlassTheme.ApplyContextMenuStyle(menu);
-
             MenuItem open = new MenuItem { Header = "打开分组" };
             open.Click += Open_Click;
             menu.Items.Add(open);
@@ -5693,11 +5892,6 @@ namespace GhostDesk
                 };
                 menu.Items.Add(deleteEmpty);
             }
-
-            menu.Opened += delegate { if (InteractionStarted != null) { InteractionStarted(); } };
-            menu.Closed += delegate { if (InteractionEnded != null) { InteractionEnded(); } };
-
-            return menu;
         }
 
         private void RenameGroup_Click(object sender, RoutedEventArgs e)
@@ -5920,10 +6114,15 @@ namespace GhostDesk
             }
 
             RegionControl ownerRegion = FindAncestor<RegionControl>();
+            GroupFolderWindow ownerGroup = owner as GroupFolderWindow;
             bool? dialogResult;
             if (ownerRegion != null)
             {
                 ownerRegion.BeginModalDialog();
+            }
+            if (ownerGroup != null)
+            {
+                ownerGroup.BeginModalDialog();
             }
             try
             {
@@ -5931,6 +6130,10 @@ namespace GhostDesk
             }
             finally
             {
+                if (ownerGroup != null)
+                {
+                    ownerGroup.EndModalDialog();
+                }
                 if (ownerRegion != null)
                 {
                     ownerRegion.EndModalDialog();
@@ -5967,6 +6170,17 @@ namespace GhostDesk
             string newName = string.IsNullOrWhiteSpace(value) ? oldName : value.Trim();
             string oldFileName = Path.GetFileName(_model.Path);
             string newFileName = ResolveRenameFileName(newName, oldFileName);
+            if (string.IsNullOrWhiteSpace(newFileName) ||
+                newFileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            {
+                MessageBox.Show(
+                    "名称包含非法字符，请重新输入。",
+                    "GhostDesk",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                return;
+            }
+
             string directory = Path.GetDirectoryName(_model.Path);
             if (string.IsNullOrEmpty(directory))
             {
@@ -5978,9 +6192,10 @@ namespace GhostDesk
                 return;
             }
 
+            string oldPath = _model.Path;
             string newPath = Path.Combine(directory, newFileName);
             bool pathChanged = !string.Equals(
-                _model.Path,
+                oldPath,
                 newPath,
                 StringComparison.OrdinalIgnoreCase);
 
@@ -5998,18 +6213,27 @@ namespace GhostDesk
 
                 try
                 {
-                    if (Directory.Exists(_model.Path))
+                    if (Directory.Exists(oldPath))
                     {
-                        Directory.Move(_model.Path, newPath);
+                        Directory.Move(oldPath, newPath);
                     }
                     else
                     {
-                        File.Move(_model.Path, newPath);
+                        File.Move(oldPath, newPath);
                     }
 
                     _model.Path = newPath;
                     _model.Name = GetModelNameForPath(newPath);
                     changed = true;
+
+                    if (ownerRegion != null)
+                    {
+                        ownerRegion.NotifyItemPathRenamed(oldPath, newPath, _model.Name);
+                    }
+                    else if (ownerGroup != null)
+                    {
+                        ownerGroup.NotifyChildPathRenamed(oldPath, newPath, _model.Name);
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -6079,10 +6303,15 @@ namespace GhostDesk
             }
 
             RegionControl ownerRegion = FindAncestor<RegionControl>();
+            GroupFolderWindow ownerGroup = owner as GroupFolderWindow;
             bool? dialogResult;
             if (ownerRegion != null)
             {
                 ownerRegion.BeginModalDialog();
+            }
+            if (ownerGroup != null)
+            {
+                ownerGroup.BeginModalDialog();
             }
             try
             {
@@ -6090,6 +6319,10 @@ namespace GhostDesk
             }
             finally
             {
+                if (ownerGroup != null)
+                {
+                    ownerGroup.EndModalDialog();
+                }
                 if (ownerRegion != null)
                 {
                     ownerRegion.EndModalDialog();
@@ -6297,7 +6530,7 @@ namespace GhostDesk
                 return;
             }
 
-            _inner.Background = new SolidColorBrush(Color.FromArgb(42, 255, 255, 255));
+            _inner.Background = HoverBgBrush;
             if (_model != null && _model.IsGroup && GroupHoverEntered != null)
             {
                 GroupHoverEntered(this);
@@ -6373,13 +6606,13 @@ namespace GhostDesk
         {
             if (active)
             {
-                Background = new SolidColorBrush(Color.FromArgb(56, 72, 148, 255));
-                BorderBrush = new SolidColorBrush(Color.FromArgb(225, 110, 190, 255));
+                Background = MergeHighlightBgBrush;
+                BorderBrush = MergeHighlightBorderBrush;
                 BorderThickness = new Thickness(1.5);
                 if (_inner != null)
                 {
                     _inner.RenderTransformOrigin = new Point(0.5, 0.5);
-                    _inner.RenderTransform = new ScaleTransform(1.06, 1.06);
+                    _inner.RenderTransform = MergeHighlightScale;
                 }
             }
             else
@@ -6404,8 +6637,8 @@ namespace GhostDesk
                     _inner.Background = Brushes.Transparent;
                 }
 
-                Background = new SolidColorBrush(Color.FromArgb(26, 255, 255, 255));
-                BorderBrush = new SolidColorBrush(Color.FromArgb(92, 255, 255, 255));
+                Background = PlaceholderBgBrush;
+                BorderBrush = PlaceholderBorderBrush;
                 BorderThickness = new Thickness(1);
             }
             else
@@ -6437,7 +6670,7 @@ namespace GhostDesk
             clone.ToolTip = null;
             clone.ContextMenu = null;
             clone.Margin = new Thickness(0);
-            clone.Background = new SolidColorBrush(Color.FromArgb(40, 255, 255, 255));
+            clone.Background = DragCloneBgBrush;
             return clone;
         }
 
@@ -6666,6 +6899,25 @@ namespace GhostDesk
             return path;
         }
 
+        private static readonly HashSet<string> BinaryFileExtensions =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ".exe", ".dll", ".msi", ".cab", ".sys", ".com", ".lnk", ".url",
+                ".zip", ".rar", ".7z", ".gz", ".tar", ".iso",
+                ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+                ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".psd",
+                ".mp3", ".wav", ".flac", ".aac", ".ogg",
+                ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv",
+                ".ttf", ".otf", ".woff", ".woff2",
+                ".db", ".sqlite", ".bin", ".dat", ".pak"
+            };
+
+        internal static bool IsKnownBinaryExtension(string path)
+        {
+            string extension = Path.GetExtension(path);
+            return !string.IsNullOrEmpty(extension) && BinaryFileExtensions.Contains(extension);
+        }
+
         private bool CanEditInNotepad()
         {
             string path = GetTextEditTarget();
@@ -6676,7 +6928,7 @@ namespace GhostDesk
 
             return HasShellEditVerb(path) ||
                 HasTextFileExtension(path) ||
-                LooksLikeTextFile(path);
+                (!IsKnownBinaryExtension(path) && LooksLikeTextFile(path));
         }
 
         private static bool HasTextFileExtension(string path)
@@ -6828,7 +7080,15 @@ namespace GhostDesk
 
         private string ResolveRenameFileName(string newName, string oldFileName)
         {
-            string type = _model.Type ?? "";
+            return ResolveRenameFileName(_model.Type ?? "", _showExtensions, newName, oldFileName);
+        }
+
+        internal static string ResolveRenameFileName(
+            string type,
+            bool showExtensions,
+            string newName,
+            string oldFileName)
+        {
             string oldExtension = Path.GetExtension(oldFileName);
 
             if (string.Equals(type, "shortcut", StringComparison.OrdinalIgnoreCase))
@@ -6846,9 +7106,9 @@ namespace GhostDesk
                 return newName;
             }
 
-            if (!_showExtensions &&
+            if (!showExtensions &&
                 !string.IsNullOrEmpty(oldExtension) &&
-                string.IsNullOrEmpty(Path.GetExtension(newName)))
+                !newName.EndsWith(oldExtension, StringComparison.OrdinalIgnoreCase))
             {
                 return newName + oldExtension;
             }

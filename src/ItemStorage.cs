@@ -389,6 +389,46 @@ namespace GhostDesk
             return path;
         }
 
+        internal static string CreateUniqueDesktopItemPath(
+            string baseName,
+            string extension,
+            bool isFolder)
+        {
+            string desktop = ResolveDesktopDirectory();
+            if (string.IsNullOrWhiteSpace(desktop))
+            {
+                throw new DirectoryNotFoundException("无法找到当前用户的桌面文件夹。");
+            }
+
+            if (!Directory.Exists(desktop))
+            {
+                Directory.CreateDirectory(desktop);
+            }
+
+            string safeBaseName = string.IsNullOrWhiteSpace(baseName)
+                ? "新建项目"
+                : baseName.Trim();
+            string fileName = safeBaseName + (extension ?? "");
+            string path = GetUniqueDestination(desktop, fileName);
+
+            if (isFolder)
+            {
+                Directory.CreateDirectory(path);
+            }
+            else
+            {
+                using (FileStream stream = new FileStream(
+                    path,
+                    FileMode.CreateNew,
+                    FileAccess.Write,
+                    FileShare.None))
+                {
+                }
+            }
+
+            return path;
+        }
+
         internal static string GetUniqueDestination(
             string directory,
             string fileName)

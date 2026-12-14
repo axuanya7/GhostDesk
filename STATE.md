@@ -1,6 +1,6 @@
 # STATE —— 唯一事实源
 
-最后更新：2026-12-15 02:16 by Antigravity/修复VPN检查更新403并发布v1.6.1
+最后更新：2026-12-15 02:28 by Antigravity/批次3-4缺陷修复与低占用优化
 
 > 规矩：动任何文件之前先读这份；要走的时候把这份补上。多个 Agent、多个会话同时开的时候，靠下面的「占用」和「会话登记」两张表不打架。
 
@@ -25,6 +25,7 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 
 | 会话 | 管什么 | 最后活动 | 备注 |
 |---|---|---|---|
+| ~~Antigravity / 批次3-4缺陷修复与低占用优化（已收工）~~ | `src\RegionControl.cs`、`src\GroupFolderWindow.cs`、`src\DesktopWindow.cs`、`src\ItemStorage.cs`、`STATE.md` | 2026-12-15 02:28 | 修复B02/B03/B06/B07/B08/B10/B11/B15/B16并落地P02/P05/P06/P07/P08/P09（34+5项测试全通过） |
 | ~~Antigravity / 修复VPN检查更新403并发布v1.6.1（已收工）~~ | `src\AppInfo.cs`、`src\UpdateChecker.cs`、`src\Updater.cs`、`README.md`、`STATE.md` | 2026-12-15 02:16 | 新增 releases.atom 与网页重定向兜底规避 VPN 403 限流并发布 v1.6.1（34+9 项测试全通过） |
 | ~~Antigravity / 批次1-2缺陷修复与低占用优化（已收工）~~ | `src\Interop.cs`、`IconHelper.cs`、`DesktopWindow.cs`、`Program.cs`、`ScheduledTaskRunner.cs`、`UpdateChecker.cs`、`GlassTheme.cs`、`StorageSafety.cs`、`STATE.md` | 2026-12-15 02:15 | 修复B01/B04/B05/B09/B12/B13/B14/B16(StorageSafety)并落地P01/P03/P04/P08(GlassTheme)/P10/P11（34+5项测试全通过） |
 | ~~Antigravity / 发布v1.6.0正式版（已收工）~~ | `src\AppInfo.cs`、`README.md`、`STATE.md` | 2026-12-15 02:04 | 版本 1.5.1→1.6.0、隔离打包并发布 v1.6.0 正式版（34项回归测试通过） |
@@ -53,6 +54,8 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 ## 最近改动
 
 > 每条格式：〔时间〕Agent/会话 做了什么 → 结论落在 路径。历史条目按原样保留，不追溯。
+
+- 〔2026-12-15 02:28〕Antigravity/批次3-4缺陷修复与低占用优化 完成诊断报告批次 3 与批次 4：①修复 `B02`（`GroupFolderWindow` 新增 `BeginModalDialog`/`EndModalDialog`，弹窗内右键重命名/自定义图标期间锁定不自动关闭）、`B03`（`ItemStorage.CreateUniqueDesktopItemPath` 改在桌面原地新建文件/文件夹，不再误建 `Storage` 目录与孤儿告警）、`B06`（`GroupFolderWindow` 仅 `_openedByHover` 时启用自动收起，点击打开可正常拖入桌面文件）、`B07`（`LostMouseCapture` 兜底清理拖拽状态与浮窗）、`B08`（`ReleaseInteractionState` 补齐关闭分组弹窗、停折叠轮询与清渲染钩子）、`B10`（隐藏扩展名下重命名含点文件名保留原扩展名、校验非法字符并同步更新各分区 `LaunchItems`）、`B11`（`OpenGroupFolder` 仅在发生变更时才重绘落盘并修复切换分组时的模糊残留）、`B15`（竖向收起隐藏一键启动按钮）、`B16`（`GroupFolderWindow` 增删项后重新贴靠居中）；②落地低占用优化：`DesktopWindow._timer` 降至 `50/150/400ms` 三档 + 静默光标短路 + `RegionControl.NeedsFastTimer` 仅绑定透明度动画（`P02`）、`DesktopItemControl` 右键菜单全懒加载与二进制扩展名跳过 `LooksLikeTextFile` 4KB 读盘（`P05`）、`SetCollapsed` 移除无意义 `RefreshItems`（`P06`）、`RegionControl._surfaceBorder` 与 `GroupFolderWindow` 阴影与内容层分离并冻结 `DropShadowEffect`/`BlurEffect`/`BitmapCache` 且 `shadow==0` 置 `null`（`P07`）、冻结控件静态画刷（`P08`）、全隐藏态置 `Visibility.Hidden` 释放透明合成开销并在 `FindRegionAt` 兼容尺寸回退（`P09`）；隔离编译 0 警告，34 项回归测试 + 5 项批次 3-4 专项测试全通过（未触碰本机 `bin\GhostDesk.exe`） → 结论落在 `src\ItemStorage.cs`、`src\GroupFolderWindow.cs`、`src\RegionControl.cs`、`src\DesktopWindow.cs`、`STATE.md`。
 
 - 〔2026-12-15 02:16〕Antigravity/修复VPN检查更新403并发布v1.6.1 修复开共享 VPN 时检查更新因未认证 `api.github.com` 限流报 `(403) 已禁止` 的问题并发布 `v1.6.1`：①`AppInfo` 新增 `ReleasesAtomUrl` 并升版 `1.6.0→1.6.1`；②`UpdateChecker` 新增 `IsRateLimitOrForbidden`、`DownloadReleaseListFromAtom`、`ParseAtomFeed`、`ConvertAtomHtmlToPlainText` 与 `DownloadLatestReleaseFromWebRedirect`，在 API 403/429 时自动降级走 `releases.atom` 与 `releases/latest` 网页 `302` 重定向；③`Updater.Download` 增加 2 次下载重试与残留清理；④`README.md` 同步两条 `v1.6.1` 下载链接；在 `%TEMP%` 隔离副本构建并通过 `StorageLifecycleTests.exe`（34 passed, 0 failed）与实时走 `127.0.0.1:65532` VPN 代理的 `UpdateCheckerVpnVerify.exe`（9 passed, 0 failed），未触碰本机 `bin\GhostDesk.exe`；产出 `GhostDesk-Setup-1.6.1.exe`（2663730 B）与 `GhostDesk-v1.6.1-win-x64.zip`（483873 B），commit `8c941fd`、tag `v1.6.1` 推送 `origin` 并发布 GitHub Release → 结论落在 `src\AppInfo.cs`、`src\UpdateChecker.cs`、`src\Updater.cs`、`README.md`、`STATE.md`。
 

@@ -48,8 +48,9 @@ namespace GhostDesk
 
         /// <summary>同一侧分区之间的统一间距（成组吸附与贴边排布都用它）。</summary>
         private const double RegionGap = 8.0;
-        private const double FastTimerMilliseconds = 16.0;
-        private const double IdleTimerMilliseconds = 200.0;
+        private const double FastTimerMilliseconds = 50.0;
+        private const double IdleTimerMilliseconds = 150.0;
+        private const double DeepIdleTimerMilliseconds = 400.0;
         private const double ProcessNameCacheTtlSeconds = 10.0;
         private static readonly uint CurrentProcessId = (uint)Process.GetCurrentProcess().Id;
         private readonly List<RegionControl> _movingGroup = new List<RegionControl>();
@@ -73,6 +74,11 @@ namespace GhostDesk
         private bool _overlayRaised;
         private Rect _lastWorkArea = Rect.Empty;
         private bool _layoutRefreshPending;
+        private int _lastCursorX = int.MinValue;
+        private int _lastCursorY = int.MinValue;
+        private bool _lastCursorOverDesktop;
+        private RegionControl _lastHoverRegion;
+        private DateTime _lastDesktopProbeUtc = DateTime.MinValue;
         public event Action ConfigChanged;
         public event Action<string> LaunchRequested;
         public event Action<bool> PausedChanged;
@@ -171,6 +177,7 @@ namespace GhostDesk
             control.SetWorkspaceProvider(delegate { return GetUsableRect(); });
             control.SetResizeSnapping(ApplyResizeGuides, delegate { ClearGuides(); });
             control.SetMaterialEditor(OpenMaterialEditor);
+            control.SetItemRenamedCallback(HandleItemPathRenamed);
             control.SetGroupHoverOpenDelayMs(_config.GroupHoverOpenDelayMs ?? AppConfig.DefaultGroupHoverOpenDelayMs);
             control.ApplyMaterial(_config);
             control.InteractionChanged += RegionInteractionChanged;
@@ -217,6 +224,56 @@ namespace GhostDesk
             foreach (RegionControl region in _regions)
             {
                 region.RefreshLaunchButton();
+            }
+        }
+
+        private void HandleItemPathRenamed(string oldPath, string newPath, string newName)
+        {
+            if (_config == null || _config.Regions == null ||
+                string.IsNullOrWhiteSpace(oldPath) || string.IsNullOrWhiteSpace(newPath))
+            {
+                return;
+            }
+
+            string normalizedOld = ItemStorage.NormalizePath(oldPath);
+            if (string.IsNullOrEmpty(normalizedOld))
+            {
+                return;
+            }
+
+            bool changed = false;
+            foreach (RegionConfig region in _config.Regions)
+            {
+                if (region == null || region.LaunchItems == null)
+                {
+                    continue;
+                }
+
+                foreach (DesktopItem launchItem in region.LaunchItems)
+                {
+                    if (launchItem == null || string.IsNullOrWhiteSpace(launchItem.Path))
+                    {
+                        continue;
+                    }
+
+                    if (string.Equals(
+                            ItemStorage.NormalizePath(launchItem.Path),
+                            normalizedOld,
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        launchItem.Path = newPath;
+                        if (!string.IsNullOrWhiteSpace(newName))
+                        {
+                            launchItem.Name = newName;
+                        }
+                        changed = true;
+                    }
+                }
+            }
+
+            if (changed)
+            {
+                RefreshRegionLaunchButtons();
             }
         }
 
@@ -2781,7 +2838,7 @@ namespace GhostDesk
             {
                 _pendingHideAtUtc.Clear();
                 SetAllRegionsHidden(true, 0.04);
-                UpdateTimerCadence(false);
+                UpdateTimerCadence(false, false);
                 return;
             }
 
@@ -2789,13 +2846,13 @@ namespace GhostDesk
             {
                 _pendingHideAtUtc.Clear();
                 SetAllRegionsHidden(false, _config.FadeSeconds);
-                UpdateTimerCadence(false);
+                UpdateTimerCadence(false, false);
                 return;
             }
 
             if (_interactionRegions.Count > 0)
             {
-                UpdateTimerCadence(false);
+                UpdateTimerCadence(false, false);
                 return;
             }
 
@@ -2803,24 +2860,40 @@ namespace GhostDesk
             {
                 _pendingHideAtUtc.Clear();
                 SetAllRegionsHidden(true, 0.0);
-                UpdateTimerCadence(false);
+                UpdateTimerCadence(false, false);
                 return;
             }
 
+            DateTime nowUtc = DateTime.UtcNow;
             bool cursorOverDesktop = false;
             RegionControl hoverRegion = null;
+            bool cursorMoved = false;
             if (HoverEnabled)
             {
                 System.Drawing.Point cursor = System.Windows.Forms.Cursor.Position;
-                if (IsCursorOverDesktop())
+                cursorMoved = cursor.X != _lastCursorX || cursor.Y != _lastCursorY;
+                if (!cursorMoved &&
+                    !_fullscreenDirty &&
+                    (nowUtc - _lastDesktopProbeUtc).TotalMilliseconds < 500.0)
                 {
-                    cursorOverDesktop = true;
-                    Point point = PointFromScreen(new Point(cursor.X, cursor.Y));
-                    hoverRegion = FindRegionAt(point);
+                    cursorOverDesktop = _lastCursorOverDesktop;
+                    hoverRegion = _lastHoverRegion;
+                }
+                else
+                {
+                    if (IsCursorOverDesktop(cursor))
+                    {
+                        cursorOverDesktop = true;
+                        Point point = PointFromScreen(new Point(cursor.X, cursor.Y));
+                        hoverRegion = FindRegionAt(point);
+                    }
+                    _lastCursorX = cursor.X;
+                    _lastCursorY = cursor.Y;
+                    _lastCursorOverDesktop = cursorOverDesktop;
+                    _lastHoverRegion = hoverRegion;
+                    _lastDesktopProbeUtc = nowUtc;
                 }
             }
-
-            DateTime nowUtc = DateTime.UtcNow;
 
             foreach (RegionControl region in _regions)
             {
@@ -2851,7 +2924,7 @@ namespace GhostDesk
                 }
             }
 
-            UpdateTimerCadence(cursorOverDesktop);
+            UpdateTimerCadence(cursorOverDesktop, cursorMoved);
         }
 
         private bool AnyRegionNeedsFastTimer()
@@ -2880,21 +2953,30 @@ namespace GhostDesk
             return false;
         }
 
-        private void UpdateTimerCadence(bool cursorOverDesktop)
+        private void UpdateTimerCadence(bool cursorOverDesktop, bool cursorMoved)
         {
             if (_timer == null)
             {
                 return;
             }
 
-            bool fast = AnyRegionHasOpenContextMenu() ||
-                (!_paused &&
-                    _interactionRegions.Count == 0 &&
-                    (cursorOverDesktop || AnyRegionNeedsFastTimer()));
-
-            double targetMilliseconds = fast
-                ? FastTimerMilliseconds
-                : IdleTimerMilliseconds;
+            double targetMilliseconds;
+            if (AnyRegionHasOpenContextMenu() ||
+                AnyRegionNeedsFastTimer() ||
+                (!_paused && _interactionRegions.Count == 0 && cursorOverDesktop && cursorMoved))
+            {
+                targetMilliseconds = FastTimerMilliseconds;
+            }
+            else if (!_paused &&
+                     _interactionRegions.Count == 0 &&
+                     (cursorOverDesktop || _pendingHideAtUtc.Count > 0))
+            {
+                targetMilliseconds = IdleTimerMilliseconds;
+            }
+            else
+            {
+                targetMilliseconds = DeepIdleTimerMilliseconds;
+            }
 
             if (Math.Abs(_timer.Interval.TotalMilliseconds - targetMilliseconds) > 0.5)
             {
@@ -2902,14 +2984,13 @@ namespace GhostDesk
             }
         }
 
-        private bool IsCursorOverDesktop()
+        private bool IsCursorOverDesktop(System.Drawing.Point cursor)
         {
             if (_hwnd == IntPtr.Zero)
             {
                 return false;
             }
 
-            System.Drawing.Point cursor = System.Windows.Forms.Cursor.Position;
             NativeMethods.POINT nativePoint = new NativeMethods.POINT
             {
                 X = cursor.X,
@@ -2962,9 +3043,11 @@ namespace GhostDesk
                 RegionControl region = _regions[index];
                 double left = Canvas.GetLeft(region);
                 double top = Canvas.GetTop(region);
+                double width = region.ActualWidth > 0 ? region.ActualWidth : (!double.IsNaN(region.Width) && region.Width > 0 ? region.Width : region.Model.Width);
+                double height = region.ActualHeight > 0 ? region.ActualHeight : (!double.IsNaN(region.Height) && region.Height > 0 ? region.Height : region.Model.Height);
 
-                if (point.X >= left && point.X <= left + region.ActualWidth &&
-                    point.Y >= top && point.Y <= top + region.ActualHeight)
+                if (point.X >= left && point.X <= left + width &&
+                    point.Y >= top && point.Y <= top + height)
                 {
                     return region;
                 }
