@@ -4,7 +4,7 @@ namespace GhostDesk
 {
     internal static class AppInfo
     {
-        public const string Version = "1.6.0";
+        public const string Version = "1.6.1";
         public const string GitHubOwner = "axuanya7";
         public const string GitHubRepo = "GhostDesk";
 
@@ -13,6 +13,9 @@ namespace GhostDesk
 
         public const string LatestReleasePageUrl =
             "https://github.com/" + GitHubOwner + "/" + GitHubRepo + "/releases/latest";
+
+        public const string ReleasesAtomUrl =
+            "https://github.com/" + GitHubOwner + "/" + GitHubRepo + "/releases.atom";
 
         public const string LatestReleaseApiUrl =
             "https://api.github.com/repos/" + GitHubOwner + "/" + GitHubRepo + "/releases/latest";

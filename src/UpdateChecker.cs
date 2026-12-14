@@ -3,8 +3,10 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Net;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
+using System.Xml;
 
 namespace GhostDesk
 {
@@ -111,18 +113,36 @@ namespace GhostDesk
         private static UpdateCheckResult CheckOnce()
         {
             List<ReleaseInfo> releases = null;
+            Exception apiError = null;
+            bool apiRateLimited = false;
             try
             {
                 releases = DownloadReleaseList();
             }
-            catch
+            catch (Exception ex)
             {
+                apiError = ex;
+                apiRateLimited = IsRateLimitOrForbidden(ex);
                 releases = null;
+            }
+
+            Exception atomError = null;
+            if (releases == null || releases.Count == 0)
+            {
+                try
+                {
+                    releases = DownloadReleaseListFromAtom();
+                }
+                catch (Exception ex)
+                {
+                    atomError = ex;
+                    releases = null;
+                }
             }
 
             if (releases == null || releases.Count == 0)
             {
-                return CheckLatestOnly();
+                return CheckLatestOnly(apiRateLimited, apiError, atomError);
             }
 
             List<KeyValuePair<string, ReleaseInfo>> ordered =
@@ -214,12 +234,43 @@ namespace GhostDesk
             };
         }
 
-        /// <summary>兜底：拿不到版本列表时只看最新一版。</summary>
-        private static UpdateCheckResult CheckLatestOnly()
+        /// <summary>兜底：拿不到版本列表时优先通过网页重定向只看最新一版，未限流时再尝试 API。</summary>
+        private static UpdateCheckResult CheckLatestOnly(
+            bool apiRateLimited,
+            Exception apiError,
+            Exception atomError)
         {
-            ReleaseInfo release = DownloadLatestRelease();
+            ReleaseInfo release = null;
+            Exception webError = null;
+            try
+            {
+                release = DownloadLatestReleaseFromWebRedirect();
+            }
+            catch (Exception ex)
+            {
+                webError = ex;
+                release = null;
+            }
+
+            if ((release == null || string.IsNullOrWhiteSpace(release.TagName)) && !apiRateLimited)
+            {
+                release = DownloadLatestRelease();
+            }
+
             if (release == null || string.IsNullOrWhiteSpace(release.TagName))
             {
+                if (webError != null)
+                {
+                    throw webError;
+                }
+                if (atomError != null)
+                {
+                    throw atomError;
+                }
+                if (apiError != null)
+                {
+                    throw apiError;
+                }
                 throw new InvalidOperationException("未能识别 GitHub 最新版本。");
             }
 
@@ -384,6 +435,232 @@ namespace GhostDesk
                     }
                 }
             }
+        }
+
+        private static bool IsRateLimitOrForbidden(Exception ex)
+        {
+            WebException webEx = ex as WebException;
+            if (webEx == null)
+            {
+                return false;
+            }
+
+            HttpWebResponse response = webEx.Response as HttpWebResponse;
+            if (response == null)
+            {
+                return false;
+            }
+
+            int code = (int)response.StatusCode;
+            return response.StatusCode == HttpStatusCode.Forbidden || code == 429;
+        }
+
+        private static List<ReleaseInfo> DownloadReleaseListFromAtom()
+        {
+            ServicePointManager.SecurityProtocol =
+                (SecurityProtocolType)((int)ServicePointManager.SecurityProtocol | Tls12Flag);
+
+            HttpWebRequest request =
+                (HttpWebRequest)WebRequest.Create(AppInfo.ReleasesAtomUrl);
+            request.Method = "GET";
+            request.UserAgent = "GhostDesk/" + AppInfo.Version;
+            request.Accept = "application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8";
+            request.Timeout = 12000;
+            request.ReadWriteTimeout = 12000;
+            request.AllowAutoRedirect = true;
+            request.AutomaticDecompression =
+                DecompressionMethods.GZip | DecompressionMethods.Deflate;
+
+            using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
+            {
+                using (System.IO.Stream stream = response.GetResponseStream())
+                {
+                    if (stream == null)
+                    {
+                        throw new InvalidOperationException("GitHub releases.atom 未返回数据。");
+                    }
+
+                    using (System.IO.StreamReader reader = new System.IO.StreamReader(stream, Encoding.UTF8))
+                    {
+                        return ParseAtomFeed(reader.ReadToEnd());
+                    }
+                }
+            }
+        }
+
+        private static List<ReleaseInfo> ParseAtomFeed(string xml)
+        {
+            if (string.IsNullOrWhiteSpace(xml))
+            {
+                return new List<ReleaseInfo>();
+            }
+
+            XmlDocument doc = new XmlDocument();
+            doc.XmlResolver = null;
+            doc.LoadXml(xml);
+
+            XmlNamespaceManager nsmgr = new XmlNamespaceManager(doc.NameTable);
+            nsmgr.AddNamespace("atom", "http://www.w3.org/2005/Atom");
+
+            XmlNodeList entries = doc.SelectNodes("/atom:feed/atom:entry", nsmgr);
+            List<ReleaseInfo> result = new List<ReleaseInfo>();
+            if (entries == null)
+            {
+                return result;
+            }
+
+            foreach (XmlNode entry in entries)
+            {
+                if (entry == null)
+                {
+                    continue;
+                }
+
+                string href = "";
+                XmlNode linkNode = entry.SelectSingleNode("atom:link[@rel='alternate']", nsmgr);
+                if (linkNode == null)
+                {
+                    linkNode = entry.SelectSingleNode("atom:link", nsmgr);
+                }
+                if (linkNode != null && linkNode.Attributes != null && linkNode.Attributes["href"] != null)
+                {
+                    href = linkNode.Attributes["href"].Value ?? "";
+                }
+
+                string tag = ParseTagFromUrl(href);
+                if (string.IsNullOrWhiteSpace(tag))
+                {
+                    XmlNode idNode = entry.SelectSingleNode("atom:id", nsmgr);
+                    string idText = idNode != null ? (idNode.InnerText ?? "").Trim() : "";
+                    int slash = idText.LastIndexOf('/');
+                    if (slash >= 0 && slash + 1 < idText.Length)
+                    {
+                        string candidate = idText.Substring(slash + 1).Trim();
+                        if (candidate.Length > 0 &&
+                            (candidate[0] == 'v' || candidate[0] == 'V' || char.IsDigit(candidate[0])))
+                        {
+                            tag = candidate;
+                        }
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(tag))
+                {
+                    continue;
+                }
+
+                XmlNode contentNode = entry.SelectSingleNode("atom:content", nsmgr);
+                string rawContent = contentNode != null ? contentNode.InnerText : "";
+
+                ReleaseInfo info = new ReleaseInfo();
+                info.TagName = tag;
+                info.HtmlUrl = string.IsNullOrWhiteSpace(href) ? AppInfo.ReleasesUrl : href.Trim();
+                info.Body = ConvertAtomHtmlToPlainText(rawContent);
+                info.Draft = false;
+                info.Prerelease = tag.IndexOf('-') >= 0;
+                result.Add(info);
+            }
+
+            return result;
+        }
+
+        private static string ConvertAtomHtmlToPlainText(string html)
+        {
+            if (string.IsNullOrWhiteSpace(html))
+            {
+                return "";
+            }
+
+            string text = html.Replace("\r\n", "\n").Replace("\r", "\n");
+            text = Regex.Replace(text, @"<br\s*/?>", "\n", RegexOptions.IgnoreCase);
+            text = Regex.Replace(text, @"</(p|div|h[1-6]|ul|ol|li|pre|blockquote)>", "\n", RegexOptions.IgnoreCase);
+            text = Regex.Replace(text, @"<li\b[^>]*>", "- ", RegexOptions.IgnoreCase);
+            text = Regex.Replace(text, @"<[^>]+>", "");
+            text = WebUtility.HtmlDecode(text);
+
+            string[] lines = text.Split('\n');
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i].TrimEnd();
+                if (i > 0)
+                {
+                    sb.Append('\n');
+                }
+                sb.Append(line);
+            }
+
+            string collapsed = Regex.Replace(sb.ToString(), @"\n{3,}", "\n\n");
+            return collapsed.Trim();
+        }
+
+        private static ReleaseInfo DownloadLatestReleaseFromWebRedirect()
+        {
+            ServicePointManager.SecurityProtocol =
+                (SecurityProtocolType)((int)ServicePointManager.SecurityProtocol | Tls12Flag);
+
+            string resolvedUrl = "";
+            string tag = "";
+
+            try
+            {
+                HttpWebRequest headReq =
+                    (HttpWebRequest)WebRequest.Create(AppInfo.LatestReleasePageUrl);
+                headReq.Method = "HEAD";
+                headReq.UserAgent = "GhostDesk/" + AppInfo.Version;
+                headReq.Timeout = 12000;
+                headReq.ReadWriteTimeout = 12000;
+                headReq.AllowAutoRedirect = false;
+
+                using (HttpWebResponse response = (HttpWebResponse)headReq.GetResponse())
+                {
+                    string location = response.Headers["Location"];
+                    if (!string.IsNullOrWhiteSpace(location))
+                    {
+                        Uri resolvedUri;
+                        if (Uri.TryCreate(new Uri(AppInfo.LatestReleasePageUrl), location.Trim(), out resolvedUri))
+                        {
+                            resolvedUrl = resolvedUri.AbsoluteUri;
+                            tag = ParseTagFromUrl(resolvedUrl);
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                tag = "";
+            }
+
+            if (string.IsNullOrWhiteSpace(tag))
+            {
+                HttpWebRequest getReq =
+                    (HttpWebRequest)WebRequest.Create(AppInfo.LatestReleasePageUrl);
+                getReq.Method = "GET";
+                getReq.UserAgent = "GhostDesk/" + AppInfo.Version;
+                getReq.Timeout = 12000;
+                getReq.ReadWriteTimeout = 12000;
+                getReq.AllowAutoRedirect = true;
+
+                using (HttpWebResponse response = (HttpWebResponse)getReq.GetResponse())
+                {
+                    if (response.ResponseUri != null)
+                    {
+                        resolvedUrl = response.ResponseUri.AbsoluteUri;
+                        tag = ParseTagFromUrl(resolvedUrl);
+                    }
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(tag))
+            {
+                throw new InvalidOperationException("未能从 GitHub 发布页重定向中识别最新版本。");
+            }
+
+            ReleaseInfo result = new ReleaseInfo();
+            result.TagName = tag;
+            result.HtmlUrl = string.IsNullOrWhiteSpace(resolvedUrl) ? AppInfo.ReleasesUrl : resolvedUrl;
+            result.Body = "";
+            return result;
         }
 
         private static ReleaseInfo DownloadLatestRelease()

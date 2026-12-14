@@ -4,12 +4,14 @@ using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Text;
+using System.Threading;
 
 namespace GhostDesk
 {
     internal static class Updater
     {
         private const int Tls12Flag = 3072;
+        private const int MaxDownloadAttempts = 2;
 
         public static bool Download(
             UpdateInfo update,
@@ -26,57 +28,81 @@ namespace GhostDesk
                 return false;
             }
 
-            try
+            for (int attempt = 1; attempt <= MaxDownloadAttempts; attempt++)
             {
-                ServicePointManager.SecurityProtocol =
-                    (SecurityProtocolType)((int)ServicePointManager.SecurityProtocol | Tls12Flag);
-
-                HttpWebRequest request =
-                    (HttpWebRequest)WebRequest.Create(update.DownloadUrl);
-                request.Method = "GET";
-                request.UserAgent = "GhostDesk/" + AppInfo.Version;
-                request.Timeout = 180000;
-                request.ReadWriteTimeout = 180000;
-                request.AllowAutoRedirect = true;
-                request.AutomaticDecompression =
-                    DecompressionMethods.GZip | DecompressionMethods.Deflate;
-
                 string target = Path.Combine(
                     Path.GetTempPath(),
                     "GhostDesk-Update-" + Guid.NewGuid().ToString("N") + ".zip");
 
-                using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
-                using (Stream stream = response.GetResponseStream())
-                using (FileStream file = new FileStream(
-                    target,
-                    FileMode.Create,
-                    FileAccess.Write,
-                    FileShare.None))
+                try
                 {
-                    long total = response.ContentLength;
-                    long copied = 0;
-                    byte[] buffer = new byte[64 * 1024];
-                    int read;
+                    ServicePointManager.SecurityProtocol =
+                        (SecurityProtocolType)((int)ServicePointManager.SecurityProtocol | Tls12Flag);
 
-                    ReportProgress(progress, 0);
-                    while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+                    HttpWebRequest request =
+                        (HttpWebRequest)WebRequest.Create(update.DownloadUrl);
+                    request.Method = "GET";
+                    request.UserAgent = "GhostDesk/" + AppInfo.Version;
+                    request.Timeout = 180000;
+                    request.ReadWriteTimeout = 180000;
+                    request.AllowAutoRedirect = true;
+                    request.AutomaticDecompression =
+                        DecompressionMethods.GZip | DecompressionMethods.Deflate;
+
+                    using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
+                    using (Stream stream = response.GetResponseStream())
+                    using (FileStream file = new FileStream(
+                        target,
+                        FileMode.Create,
+                        FileAccess.Write,
+                        FileShare.None))
                     {
-                        file.Write(buffer, 0, read);
-                        copied += read;
+                        long total = response.ContentLength;
+                        long copied = 0;
+                        byte[] buffer = new byte[64 * 1024];
+                        int read;
 
-                        if (total > 0)
+                        ReportProgress(progress, 0);
+                        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
                         {
-                            int percent = (int)Math.Min(
-                                100L,
-                                copied * 100L / total);
-                            ReportProgress(progress, percent);
+                            file.Write(buffer, 0, read);
+                            copied += read;
+
+                            if (total > 0)
+                            {
+                                int percent = (int)Math.Min(
+                                    100L,
+                                    copied * 100L / total);
+                                ReportProgress(progress, percent);
+                            }
                         }
+
+                        ReportProgress(progress, 100);
                     }
 
-                    ReportProgress(progress, 100);
-                }
+                    if (!File.Exists(target) || new FileInfo(target).Length < 4096)
+                    {
+                        try
+                        {
+                            if (File.Exists(target))
+                            {
+                                File.Delete(target);
+                            }
+                        }
+                        catch
+                        {
+                        }
 
-                if (!File.Exists(target) || new FileInfo(target).Length < 4096)
+                        error = "下载到的更新包不完整。";
+                    }
+                    else
+                    {
+                        zipPath = target;
+                        error = "";
+                        return true;
+                    }
+                }
+                catch (Exception ex)
                 {
                     try
                     {
@@ -89,18 +115,16 @@ namespace GhostDesk
                     {
                     }
 
-                    error = "下载到的更新包不完整。";
-                    return false;
+                    error = ex.Message;
                 }
 
-                zipPath = target;
-                return true;
+                if (attempt < MaxDownloadAttempts)
+                {
+                    Thread.Sleep(600);
+                }
             }
-            catch (Exception ex)
-            {
-                error = ex.Message;
-                return false;
-            }
+
+            return false;
         }
 
         private static void ReportProgress(Action<int> progress, int value)
