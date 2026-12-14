@@ -1,18 +1,18 @@
 # STATE —— 唯一事实源
 
-最后更新：2026-12-15 02:28 by Antigravity/批次3-4缺陷修复与低占用优化
+最后更新：2026-12-15 02:35 by Antigravity/发布v1.6.2正式版
 
 > 规矩：动任何文件之前先读这份；要走的时候把这份补上。多个 Agent、多个会话同时开的时候，靠下面的「占用」和「会话登记」两张表不打架。
 
 ## 现在在做什么
 
-`v1.6.1` 正式版已发布，等用户先关掉 VPN 点「检查更新」升到 `v1.6.1` 后即可在开 VPN 状态下正常检查更新（遵循硬约束：**未覆盖本机 `bin\GhostDesk.exe`**）。本版在 `v1.6.0`（含批次 1-2 缺陷修复与低占用优化）基础上新增：①`UpdateChecker` 四级检查更新兜底链路（`api.github.com` 列表 API 遇 403/429 限流时自动降级走 `releases.atom` 解析版本列表与纯文本更新说明，仍不可用时优先走 `releases/latest` 网页 `302` 重定向，彻底规避共享 VPN 出口 IP 限流）；②`Updater.Download` 增加代理断连自动重试（最多 2 次，失败自动清理残留临时文件）。commit `8c941fd Release GhostDesk v1.6.1: 检查更新增加网页Atom与重定向兜底规避VPN下403限流`，tag `v1.6.1`，Release 上 `GhostDesk-Setup-1.6.1.exe`（2663730 B）与 `GhostDesk-v1.6.1-win-x64.zip`（483873 B）均已上传。
+`v1.6.2` 正式版已发布，等用户自己点「检查更新」（遵循硬约束：**未覆盖本机 `bin\GhostDesk.exe`**）。本版在 `v1.6.1` 基础上合入诊断报告批次 1~4 的缺陷修复与低占用优化（面向用户的更新日志只做简要概括）。commit `c74b5d8 Release GhostDesk v1.6.2`，tag `v1.6.2`，Release 上 `GhostDesk-Setup-1.6.2.exe`（2666211 B）与 `GhostDesk-v1.6.2-win-x64.zip`（486700 B）均已上传。
 
 ## 下次从哪继续
 
-- 上次停在哪：`v1.6.1` 已发布（tag `v1.6.1`，commit `8c941fd`），本机 `bin\GhostDesk.exe` 保持原样未覆盖，等用户自行点「检查更新」升级验收。
-- 下次先执行什么：等用户通过「检查更新」升到 `v1.6.1` 后验收：①开启共享 VPN 状态下点击「检查更新」不再报 `(403) 已禁止`；②`v1.6.0` 分区内图标二次分类分组、标题栏拖拽移动与悬停展开延迟设置。
-- 不预期换哪条路：不引入 `.csproj` / MSBuild，继续用 `build.ps1` 里的 `csc.exe` 单条命令编译；不把 `src` 拆成多项目；不改成「搬动用户文件」的收纳方式（见「已知的坑」第一条）；**不替用户升级他本机的运行版本**（他习惯了点「检查更新」自己装）。
+- 上次停在哪：`v1.6.2` 已发布（tag `v1.6.2`，commit `c74b5d8`），本机 `bin\GhostDesk.exe` 保持原样未覆盖，等用户自行点「检查更新」升级验收。
+- 下次先执行什么：用户升到 `v1.6.2` 后验收待机占用是否明显降低，以及分组弹窗内重命名/换图标、点击打开分组后拖入文件、隐藏扩展名重命名等修复；可继续按审计报告做 `F01`~`F09` 新功能。
+- 不预期换哪条路：不引入 `.csproj` / MSBuild，继续用 `build.ps1` 里的 `csc.exe` 单条命令编译；不把 `src` 拆成多项目；不改成「搬动用户文件」的收纳方式（见「已知的坑」第一条）；**不替用户升级他本机的运行版本**。
 
 ## 占用（同一块地只许一个 Agent 会话动，改完就删这一整行）
 
@@ -25,6 +25,7 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 
 | 会话 | 管什么 | 最后活动 | 备注 |
 |---|---|---|---|
+| ~~Antigravity / 发布v1.6.2正式版（已收工）~~ | `src\AppInfo.cs`、`README.md`、`STATE.md` | 2026-12-15 02:35 | 升版 1.6.1→1.6.2、隔离打包并发布（34 项回归测试通过） |
 | ~~Antigravity / 批次3-4缺陷修复与低占用优化（已收工）~~ | `src\RegionControl.cs`、`src\GroupFolderWindow.cs`、`src\DesktopWindow.cs`、`src\ItemStorage.cs`、`STATE.md` | 2026-12-15 02:28 | 修复B02/B03/B06/B07/B08/B10/B11/B15/B16并落地P02/P05/P06/P07/P08/P09（34+5项测试全通过） |
 | ~~Antigravity / 修复VPN检查更新403并发布v1.6.1（已收工）~~ | `src\AppInfo.cs`、`src\UpdateChecker.cs`、`src\Updater.cs`、`README.md`、`STATE.md` | 2026-12-15 02:16 | 新增 releases.atom 与网页重定向兜底规避 VPN 403 限流并发布 v1.6.1（34+9 项测试全通过） |
 | ~~Antigravity / 批次1-2缺陷修复与低占用优化（已收工）~~ | `src\Interop.cs`、`IconHelper.cs`、`DesktopWindow.cs`、`Program.cs`、`ScheduledTaskRunner.cs`、`UpdateChecker.cs`、`GlassTheme.cs`、`StorageSafety.cs`、`STATE.md` | 2026-12-15 02:15 | 修复B01/B04/B05/B09/B12/B13/B14/B16(StorageSafety)并落地P01/P03/P04/P08(GlassTheme)/P10/P11（34+5项测试全通过） |
@@ -54,6 +55,8 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 ## 最近改动
 
 > 每条格式：〔时间〕Agent/会话 做了什么 → 结论落在 路径。历史条目按原样保留，不追溯。
+
+- 〔2026-12-15 02:35〕Antigravity/发布v1.6.2正式版 版本 `1.6.1→1.6.2`、`README.md` 两条下载链接同步；在 `%TEMP%` 隔离副本构建并通过 `StorageLifecycleTests`（34 passed, 0 failed），产出 `GhostDesk-Setup-1.6.2.exe`（2666211 B）与 `GhostDesk-v1.6.2-win-x64.zip`（486700 B）（未触碰 `bin\GhostDesk.exe`）；commit `c74b5d8`、tag `v1.6.2` 推送 `origin` 并发布 GitHub Release（更新日志面向普通用户简要概括）。注：推送需走本机代理 `http://127.0.0.1:65532`（直连会超时） → 结论落在 `src\AppInfo.cs`、`README.md`、`STATE.md`。
 
 - 〔2026-12-15 02:28〕Antigravity/批次3-4缺陷修复与低占用优化 完成诊断报告批次 3 与批次 4：①修复 `B02`（`GroupFolderWindow` 新增 `BeginModalDialog`/`EndModalDialog`，弹窗内右键重命名/自定义图标期间锁定不自动关闭）、`B03`（`ItemStorage.CreateUniqueDesktopItemPath` 改在桌面原地新建文件/文件夹，不再误建 `Storage` 目录与孤儿告警）、`B06`（`GroupFolderWindow` 仅 `_openedByHover` 时启用自动收起，点击打开可正常拖入桌面文件）、`B07`（`LostMouseCapture` 兜底清理拖拽状态与浮窗）、`B08`（`ReleaseInteractionState` 补齐关闭分组弹窗、停折叠轮询与清渲染钩子）、`B10`（隐藏扩展名下重命名含点文件名保留原扩展名、校验非法字符并同步更新各分区 `LaunchItems`）、`B11`（`OpenGroupFolder` 仅在发生变更时才重绘落盘并修复切换分组时的模糊残留）、`B15`（竖向收起隐藏一键启动按钮）、`B16`（`GroupFolderWindow` 增删项后重新贴靠居中）；②落地低占用优化：`DesktopWindow._timer` 降至 `50/150/400ms` 三档 + 静默光标短路 + `RegionControl.NeedsFastTimer` 仅绑定透明度动画（`P02`）、`DesktopItemControl` 右键菜单全懒加载与二进制扩展名跳过 `LooksLikeTextFile` 4KB 读盘（`P05`）、`SetCollapsed` 移除无意义 `RefreshItems`（`P06`）、`RegionControl._surfaceBorder` 与 `GroupFolderWindow` 阴影与内容层分离并冻结 `DropShadowEffect`/`BlurEffect`/`BitmapCache` 且 `shadow==0` 置 `null`（`P07`）、冻结控件静态画刷（`P08`）、全隐藏态置 `Visibility.Hidden` 释放透明合成开销并在 `FindRegionAt` 兼容尺寸回退（`P09`）；隔离编译 0 警告，34 项回归测试 + 5 项批次 3-4 专项测试全通过（未触碰本机 `bin\GhostDesk.exe`） → 结论落在 `src\ItemStorage.cs`、`src\GroupFolderWindow.cs`、`src\RegionControl.cs`、`src\DesktopWindow.cs`、`STATE.md`。
 
