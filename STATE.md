@@ -1,6 +1,6 @@
 # STATE —— 唯一事实源
 
-最后更新：2026-12-15 01:48 by Antigravity/分组弹窗隐形滚动条与宽高修正
+最后更新：2026-12-15 01:51 by Antigravity/分组支持标题栏拖拽移动与悬停防误触
 
 > 规矩：动任何文件之前先读这份；要走的时候把这份补上。多个 Agent、多个会话同时开的时候，靠下面的「占用」和「会话登记」两张表不打架。
 
@@ -25,6 +25,7 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 
 | 会话 | 管什么 | 最后活动 | 备注 |
 |---|---|---|---|
+| ~~Antigravity / 分组支持标题栏拖拽移动与悬停防误触（已收工）~~ | `src\GroupFolderWindow.cs`、`src\RegionControl.cs`、`STATE.md` | 2026-12-15 01:51 | 弹窗标题栏拖拽交接移动分组 + 悬停展开调至380ms（0警告，34+17测试通过） |
 | ~~Antigravity / 分组弹窗隐形滚动条与宽高修正（已收工）~~ | `src\GroupFolderWindow.cs`、`STATE.md` | 2026-12-15 01:48 | 隐藏右侧滚动条+修正宽高+统一单份测试版（34+17测试通过） |
 | ~~Antigravity / 分组弹窗原地展开与移开即收（已收工）~~ | `src\GroupFolderWindow.cs`、`src\RegionControl.cs`、`STATE.md` | 2026-12-15 01:45 | 分组弹窗原地居中展开+背景虚化+鼠标移开立即收起（0警告，34+17测试通过） |
 | ~~Antigravity / 分组弹窗匹配分区玻璃外观与悬停展开（已收工）~~ | `src\GroupFolderWindow.cs`、`src\RegionControl.cs`、`STATE.md` | 2026-12-15 01:11 | 分组弹窗继承分区玻璃外观+旁侧展开+鼠标悬停自动展开（34+17 项测试通过） |
@@ -48,6 +49,8 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 ## 最近改动
 
 > 每条格式：〔时间〕Agent/会话 做了什么 → 结论落在 路径。历史条目按原样保留，不追溯。
+
+- 〔2026-12-15 01:51〕Antigravity/分组支持标题栏拖拽移动与悬停防误触 解决分组悬停展开后拖动分组方格冲突：①`GroupFolderWindow` 顶部标题栏支持「单击标题/✎重命名、按住拖动交接移动分组」：`headerBar` 捕获拖动超过系统阈值时释放捕获并回调 `RegionControl.StartGroupDragFromPopup`，自动收起弹窗并接管为分组方格 `BeginInternalDrag` 随光标拖动换位或跨区移动；②`RegionControl._groupHoverOpenTimer` 延迟由 180ms 调至 380ms，留出直接按住未展开方格拖走的操作窗口；0 警告编译通过，34 项回归 + 17 项分组专项全通过，同步刷新单份 `.testdata\drag-preview\GhostDesk-DragTest.exe` 与 `.testdata\ui-preview\GhostDesk-FullTest.exe`（未触碰 `bin\GhostDesk.exe`） → 结论落在 `src\GroupFolderWindow.cs`、`src\RegionControl.cs`、`STATE.md`。
 
 - 〔2026-12-15 01:48〕Antigravity/分组弹窗隐形滚动条与宽高修正 将 `GroupFolderWindow._itemsScroll` 改为 `ScrollBarVisibility.Hidden`（隐藏右侧白色滚动条，仍支持滚轮滚动），并补足 `UpdateWindowSize` 宽高外边距（`Width = Max(244, 28 + 24 + cols * 88)`、`Height = 28 + 58 + visibleRows * 100`）防止 3/4 项误换行；结束旧测试进程并清理 `v2`/`v3`，统一覆写为单份 `.testdata\drag-preview\GhostDesk-DragTest.exe` 与 `.testdata\ui-preview\GhostDesk-FullTest.exe`（未触碰 `bin\GhostDesk.exe`）；34 项回归 + 17 项分组专项全通过 → 结论落在 `src\GroupFolderWindow.cs`、`STATE.md`。
 

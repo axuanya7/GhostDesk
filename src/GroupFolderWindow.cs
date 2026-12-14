@@ -29,6 +29,7 @@ namespace GhostDesk
         private readonly Action<DesktopItem> _moveOutToRegionCallback;
         private readonly Action<string> _addFileToGroupCallback;
         private readonly Func<DesktopItem, bool> _dropExternalItemIntoGroupCallback;
+        private readonly Action<Point> _startGroupDragCallback;
 
         private readonly Rect _anchorScreenRect;
         private readonly Rect _parentRegionScreenRect;
@@ -60,6 +61,9 @@ namespace GhostDesk
         private int _modalDepth;
 
         private DispatcherTimer _hoverWatchTimer;
+        private bool _headerPressed;
+        private bool _headerPressedOnTitle;
+        private Point _headerPressScreen;
 
         internal DesktopItem GroupModel
         {
@@ -84,7 +88,8 @@ namespace GhostDesk
             Action groupChangedCallback,
             Action<DesktopItem> moveOutToRegionCallback,
             Action<string> addFileToGroupCallback,
-            Func<DesktopItem, bool> dropExternalItemIntoGroupCallback)
+            Func<DesktopItem, bool> dropExternalItemIntoGroupCallback,
+            Action<Point> startGroupDragCallback)
         {
             _group = group;
             _anchorScreenRect = anchorScreenRect;
@@ -104,6 +109,7 @@ namespace GhostDesk
             _moveOutToRegionCallback = moveOutToRegionCallback;
             _addFileToGroupCallback = addFileToGroupCallback;
             _dropExternalItemIntoGroupCallback = dropExternalItemIntoGroupCallback;
+            _startGroupDragCallback = startGroupDragCallback;
 
             Title = GetGroupTitle();
             WindowStyle = WindowStyle.None;
@@ -202,7 +208,9 @@ namespace GhostDesk
                 Margin = new Thickness(0, 0, 0, 6),
                 Padding = new Thickness(9, 0, 6, 0),
                 Background = new SolidColorBrush(Color.FromArgb(24, 255, 255, 255)),
-                CornerRadius = new CornerRadius(7)
+                CornerRadius = new CornerRadius(7),
+                Cursor = Cursors.SizeAll,
+                ToolTip = "按住标题栏拖动可移动此分组位置"
             };
 
             Grid header = new Grid();
@@ -223,15 +231,10 @@ namespace GhostDesk
                 FontWeight = FontWeights.SemiBold,
                 Foreground = new SolidColorBrush(Color.FromArgb(245, 255, 255, 255)),
                 VerticalAlignment = VerticalAlignment.Center,
-                Cursor = Cursors.IBeam,
-                ToolTip = "点击重命名分组",
+                Cursor = Cursors.SizeAll,
+                ToolTip = "单击重命名 · 按住拖动可移动分组",
                 MaxWidth = 180,
                 TextTrimming = TextTrimming.CharacterEllipsis
-            };
-            _titleText.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
-            {
-                BeginInlineRename();
-                e.Handled = true;
             };
             titlePanel.Children.Add(_titleText);
 
@@ -284,6 +287,75 @@ namespace GhostDesk
             header.Children.Add(closeBtn);
 
             headerBar.Child = header;
+            headerBar.PreviewMouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
+            {
+                DependencyObject src = e.OriginalSource as DependencyObject;
+                if (IsDescendantOf(src, editBtn) ||
+                    IsDescendantOf(src, closeBtn) ||
+                    (IsInlineRenaming() && IsDescendantOf(src, _renameBox)))
+                {
+                    return;
+                }
+
+                _headerPressed = true;
+                _headerPressedOnTitle = IsDescendantOf(src, _titleText);
+                System.Drawing.Point cur = System.Windows.Forms.Cursor.Position;
+                _headerPressScreen = new Point(cur.X, cur.Y);
+                headerBar.CaptureMouse();
+                e.Handled = true;
+            };
+            headerBar.PreviewMouseMove += delegate(object s, MouseEventArgs e)
+            {
+                if (!_headerPressed)
+                {
+                    return;
+                }
+
+                if (e.LeftButton != MouseButtonState.Pressed)
+                {
+                    _headerPressed = false;
+                    _headerPressedOnTitle = false;
+                    if (headerBar.IsMouseCaptured)
+                    {
+                        headerBar.ReleaseMouseCapture();
+                    }
+                    return;
+                }
+
+                System.Drawing.Point cur = System.Windows.Forms.Cursor.Position;
+                if (Math.Abs(cur.X - _headerPressScreen.X) > SystemParameters.MinimumHorizontalDragDistance ||
+                    Math.Abs(cur.Y - _headerPressScreen.Y) > SystemParameters.MinimumVerticalDragDistance)
+                {
+                    _headerPressed = false;
+                    _headerPressedOnTitle = false;
+                    if (headerBar.IsMouseCaptured)
+                    {
+                        headerBar.ReleaseMouseCapture();
+                    }
+                    e.Handled = true;
+                    if (_startGroupDragCallback != null)
+                    {
+                        _startGroupDragCallback(new Point(cur.X, cur.Y));
+                    }
+                }
+            };
+            headerBar.PreviewMouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
+            {
+                bool wasPressed = _headerPressed;
+                bool wasOnTitle = _headerPressedOnTitle;
+                _headerPressed = false;
+                _headerPressedOnTitle = false;
+                if (headerBar.IsMouseCaptured)
+                {
+                    headerBar.ReleaseMouseCapture();
+                }
+
+                if (wasPressed && wasOnTitle)
+                {
+                    BeginInlineRename();
+                    e.Handled = true;
+                }
+            };
             Grid.SetRow(headerBar, 0);
             layout.Children.Add(headerBar);
 
@@ -334,6 +406,22 @@ namespace GhostDesk
             _outerCard.Child = _rootGrid;
             _outerCard.MouseLeave += Window_MouseLeave;
             Content = _outerCard;
+        }
+
+        private static bool IsDescendantOf(DependencyObject node, DependencyObject ancestor)
+        {
+            DependencyObject current = node;
+            while (current != null)
+            {
+                if (ReferenceEquals(current, ancestor))
+                {
+                    return true;
+                }
+
+                current = VisualTreeHelper.GetParent(current);
+            }
+
+            return false;
         }
 
         private static Border CreateHeaderIconButton(string text, string tooltip, Action onClick)

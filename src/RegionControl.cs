@@ -4292,7 +4292,7 @@ namespace GhostDesk
             {
                 _groupHoverOpenTimer = new DispatcherTimer
                 {
-                    Interval = TimeSpan.FromMilliseconds(180)
+                    Interval = TimeSpan.FromMilliseconds(380)
                 };
                 _groupHoverOpenTimer.Tick += GroupHoverOpenTimer_Tick;
             }
@@ -4383,6 +4383,43 @@ namespace GhostDesk
             _model.Items.Add(group);
             RefreshItems();
             NotifyChanged();
+        }
+
+        internal void StartGroupDragFromPopup(DesktopItem group, Point screenPoint)
+        {
+            CancelPendingGroupHover();
+            CloseOpenGroupWindow();
+            if (group == null || !group.IsGroup || _itemsHost == null)
+            {
+                return;
+            }
+
+            DesktopItemControl targetControl = null;
+            foreach (UIElement el in _itemsHost.Children)
+            {
+                DesktopItemControl ctrl = el as DesktopItemControl;
+                if (ctrl != null && ReferenceEquals(ctrl.Model, group))
+                {
+                    targetControl = ctrl;
+                    break;
+                }
+            }
+
+            if (targetControl == null)
+            {
+                return;
+            }
+
+            BeginInternalDrag(targetControl, PointToDragLayer(screenPoint));
+            if (_internalDragActive)
+            {
+                double w = targetControl.ActualWidth > 0 ? targetControl.ActualWidth : 82.0;
+                double h = targetControl.ActualHeight > 0 ? targetControl.ActualHeight : 94.0;
+                _internalDragGrabOffset = new Point(
+                    Math.Max(8.0, Math.Min(w - 8.0, _internalDragGrabOffset.X)),
+                    Math.Max(8.0, Math.Min(h - 8.0, _internalDragGrabOffset.Y)));
+                UpdateDragPointer(screenPoint);
+            }
         }
 
         internal void OpenGroupFolder(DesktopItem group)
@@ -4486,6 +4523,10 @@ namespace GhostDesk
                 delegate(DesktopItem externalItem)
                 {
                     return AddExternalItemToGroup(group, externalItem);
+                },
+                delegate(Point screenPt)
+                {
+                    StartGroupDragFromPopup(group, screenPt);
                 });
 
             Window owner = Window.GetWindow(this);
