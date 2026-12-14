@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -7,11 +8,15 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
+using System.Windows.Threading;
 
 namespace GhostDesk
 {
     internal class GroupFolderWindow : Window
     {
+        private const double OuterShadowMargin = 14.0;
+        private const double DragGhostPadding = 18.0;
+
         private readonly DesktopItem _group;
         private readonly Action<DesktopItem> _openCallback;
         private readonly Action<DesktopItem> _removeChildCallback;
@@ -26,7 +31,14 @@ namespace GhostDesk
         private readonly Func<DesktopItem, bool> _dropExternalItemIntoGroupCallback;
 
         private readonly Rect _anchorScreenRect;
+        private readonly Rect _parentRegionScreenRect;
+        private readonly Brush _regionBackground;
+        private readonly Brush _regionBorderBrush;
+        private readonly Effect _regionEffect;
+        private readonly bool _openedByHover;
+
         private Grid _rootGrid;
+        private Border _outerCard;
         private Canvas _dragLayer;
         private WrapPanel _itemsHost;
         private ScrollViewer _itemsScroll;
@@ -41,16 +53,28 @@ namespace GhostDesk
         private Point _dragStartScreen;
         private Point _dragGrabOffsetScreen;
         private Point _dragGrabOffsetDip;
-        private const double DragGhostPadding = 18.0;
         private bool _dragCandidate;
         private bool _draggingActive;
         private List<DesktopItemControl> _dragPreviewOrder;
         private List<Rect> _dragSlotRects;
         private int _modalDepth;
 
+        private DispatcherTimer _hoverWatchTimer;
+        private long _outsideSinceTicks;
+
+        internal DesktopItem GroupModel
+        {
+            get { return _group; }
+        }
+
         public GroupFolderWindow(
             DesktopItem group,
             Rect anchorScreenRect,
+            Rect parentRegionScreenRect,
+            Brush regionBackground,
+            Brush regionBorderBrush,
+            Effect regionEffect,
+            bool openedByHover,
             Action<DesktopItem> openCallback,
             Action<DesktopItem> removeChildCallback,
             Action<DesktopItem> locateCallback,
@@ -65,6 +89,11 @@ namespace GhostDesk
         {
             _group = group;
             _anchorScreenRect = anchorScreenRect;
+            _parentRegionScreenRect = parentRegionScreenRect;
+            _regionBackground = regionBackground;
+            _regionBorderBrush = regionBorderBrush;
+            _regionEffect = regionEffect;
+            _openedByHover = openedByHover;
             _openCallback = openCallback;
             _removeChildCallback = removeChildCallback;
             _locateCallback = locateCallback;
@@ -83,6 +112,7 @@ namespace GhostDesk
             Background = Brushes.Transparent;
             ShowInTaskbar = false;
             Topmost = true;
+            ShowActivated = !openedByHover;
             ResizeMode = ResizeMode.NoResize;
             AllowDrop = true;
 
@@ -91,6 +121,8 @@ namespace GhostDesk
             UpdateWindowSize();
 
             SourceInitialized += delegate { PositionNearAnchor(); };
+            Loaded += delegate { StartHoverWatch(); };
+            Closed += delegate { StopHoverWatch(); CancelChildDrag(); };
             PreviewKeyDown += Window_PreviewKeyDown;
             Deactivated += Window_Deactivated;
             DragOver += Window_DragOver;
@@ -107,31 +139,73 @@ namespace GhostDesk
             return _group.Name.Trim();
         }
 
+        private static Brush CreateFallbackGlassBrush()
+        {
+            LinearGradientBrush brush = new LinearGradientBrush
+            {
+                StartPoint = new Point(0, 0),
+                EndPoint = new Point(1, 1)
+            };
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(72, 255, 255, 255), 0.0));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(28, 24, 32, 48), 0.48));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(58, 112, 160, 222), 1.0));
+            brush.Freeze();
+            return brush;
+        }
+
+        private static Effect CloneDropShadow(Effect sourceEffect)
+        {
+            DropShadowEffect src = sourceEffect as DropShadowEffect;
+            if (src != null)
+            {
+                return new DropShadowEffect
+                {
+                    Color = src.Color,
+                    BlurRadius = src.BlurRadius,
+                    ShadowDepth = src.ShadowDepth,
+                    Opacity = src.Opacity
+                };
+            }
+
+            return new DropShadowEffect
+            {
+                Color = Colors.Black,
+                BlurRadius = 24,
+                ShadowDepth = 0,
+                Opacity = 0.32
+            };
+        }
+
         private void BuildUi()
         {
-            Border outer = new Border
+            _outerCard = new Border
             {
-                Margin = new Thickness(12),
+                Margin = new Thickness(OuterShadowMargin),
                 CornerRadius = new CornerRadius(16),
-                Background = new SolidColorBrush(Color.FromArgb(236, 20, 25, 36)),
-                BorderBrush = new SolidColorBrush(Color.FromArgb(78, 255, 255, 255)),
+                Background = _regionBackground ?? CreateFallbackGlassBrush(),
+                BorderBrush = _regionBorderBrush ?? new SolidColorBrush(Color.FromArgb(140, 255, 255, 255)),
                 BorderThickness = new Thickness(1),
-                Effect = new DropShadowEffect
-                {
-                    Color = Colors.Black,
-                    BlurRadius = 18,
-                    ShadowDepth = 4,
-                    Opacity = 0.45
-                }
+                Padding = new Thickness(7),
+                SnapsToDevicePixels = true,
+                Effect = CloneDropShadow(_regionEffect)
             };
 
             _rootGrid = new Grid();
-            Grid layout = new Grid { Margin = new Thickness(14, 12, 14, 12) };
-            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Grid layout = new Grid();
+            layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(36) });
             layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-            // Header
-            Grid header = new Grid { Margin = new Thickness(4, 0, 2, 10) };
+            // Header matching RegionControl._header
+            Border headerBar = new Border
+            {
+                Height = 30,
+                Margin = new Thickness(0, 0, 0, 6),
+                Padding = new Thickness(9, 0, 6, 0),
+                Background = new SolidColorBrush(Color.FromArgb(24, 255, 255, 255)),
+                CornerRadius = new CornerRadius(7)
+            };
+
+            Grid header = new Grid();
             header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -145,13 +219,13 @@ namespace GhostDesk
             _titleText = new TextBlock
             {
                 Text = GetGroupTitle(),
-                FontSize = 15,
+                FontSize = 12,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = Brushes.White,
+                Foreground = new SolidColorBrush(Color.FromArgb(245, 255, 255, 255)),
                 VerticalAlignment = VerticalAlignment.Center,
                 Cursor = Cursors.IBeam,
                 ToolTip = "点击重命名分组",
-                MaxWidth = 220,
+                MaxWidth = 180,
                 TextTrimming = TextTrimming.CharacterEllipsis
             };
             _titleText.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
@@ -164,14 +238,15 @@ namespace GhostDesk
             _renameBox = new TextBox
             {
                 Text = GetGroupTitle(),
-                FontSize = 14,
+                FontSize = 12,
                 Foreground = Brushes.White,
-                Background = new SolidColorBrush(Color.FromArgb(70, 255, 255, 255)),
-                BorderBrush = new SolidColorBrush(Color.FromArgb(160, 120, 190, 255)),
+                CaretBrush = Brushes.White,
+                Background = new SolidColorBrush(Color.FromArgb(46, 255, 255, 255)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(160, 255, 255, 255)),
                 BorderThickness = new Thickness(1),
-                Padding = new Thickness(6, 2, 6, 2),
-                MinWidth = 140,
-                MaxWidth = 220,
+                Padding = new Thickness(5, 1, 5, 1),
+                MinWidth = 110,
+                MaxWidth = 180,
                 Visibility = Visibility.Collapsed,
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -179,9 +254,8 @@ namespace GhostDesk
             _renameBox.LostKeyboardFocus += delegate { CommitInlineRename(); };
             titlePanel.Children.Add(_renameBox);
 
-            Button editBtn = CreateHeaderButton("✎", "重命名分组");
-            editBtn.Margin = new Thickness(6, 0, 0, 0);
-            editBtn.Click += delegate { BeginInlineRename(); };
+            Border editBtn = CreateHeaderIconButton("✎", "重命名分组", delegate { BeginInlineRename(); });
+            editBtn.Margin = new Thickness(5, 0, 0, 0);
             titlePanel.Children.Add(editBtn);
 
             Grid.SetColumn(titlePanel, 0);
@@ -189,31 +263,29 @@ namespace GhostDesk
 
             Border badge = new Border
             {
-                Background = new SolidColorBrush(Color.FromArgb(36, 255, 255, 255)),
-                BorderBrush = new SolidColorBrush(Color.FromArgb(52, 255, 255, 255)),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(9),
-                Padding = new Thickness(8, 2, 8, 2),
-                Margin = new Thickness(8, 0, 8, 0),
+                Background = new SolidColorBrush(Color.FromArgb(28, 255, 255, 255)),
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(6, 1, 6, 1),
+                Margin = new Thickness(6, 0, 4, 0),
                 VerticalAlignment = VerticalAlignment.Center
             };
             _countBadge = new TextBlock
             {
-                FontSize = 11,
-                Foreground = new SolidColorBrush(Color.FromRgb(205, 220, 240)),
+                FontSize = 10.5,
+                Foreground = new SolidColorBrush(Color.FromArgb(225, 255, 255, 255)),
                 VerticalAlignment = VerticalAlignment.Center
             };
             badge.Child = _countBadge;
             Grid.SetColumn(badge, 1);
             header.Children.Add(badge);
 
-            Button closeBtn = CreateHeaderButton("✕", "关闭分组 (Esc)");
-            closeBtn.Click += delegate { SafeClose(); };
+            Border closeBtn = CreateHeaderIconButton("✕", "关闭分组 (Esc)", delegate { SafeClose(); });
             Grid.SetColumn(closeBtn, 2);
             header.Children.Add(closeBtn);
 
-            Grid.SetRow(header, 0);
-            layout.Children.Add(header);
+            headerBar.Child = header;
+            Grid.SetRow(headerBar, 0);
+            layout.Children.Add(headerBar);
 
             // Body
             Grid body = new Grid();
@@ -236,13 +308,13 @@ namespace GhostDesk
 
             _emptyHint = new TextBlock
             {
-                Text = "分组内暂无图标\n可将图标直接拖入此窗口，或在分区内右键「移入分组」",
-                Foreground = new SolidColorBrush(Color.FromArgb(165, 220, 230, 245)),
-                FontSize = 12,
+                Text = "分组内暂无图标\n可将图标拖入此分组，或右键图标「移入分组」",
+                Foreground = new SolidColorBrush(Color.FromArgb(195, 240, 246, 255)),
+                FontSize = 11.5,
                 TextAlignment = TextAlignment.Center,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(12),
+                Margin = new Thickness(8),
                 Visibility = Visibility.Collapsed
             };
             body.Children.Add(_emptyHint);
@@ -259,27 +331,48 @@ namespace GhostDesk
             };
             _rootGrid.Children.Add(_dragLayer);
 
-            outer.Child = _rootGrid;
-            Content = outer;
+            _outerCard.Child = _rootGrid;
+            Content = _outerCard;
         }
 
-        private static Button CreateHeaderButton(string text, string tooltip)
+        private static Border CreateHeaderIconButton(string text, string tooltip, Action onClick)
         {
-            return new Button
+            Border btn = new Border
             {
-                Content = text,
-                ToolTip = tooltip,
-                Width = 24,
-                Height = 24,
-                FontSize = 12,
-                Foreground = new SolidColorBrush(Color.FromRgb(215, 225, 240)),
-                Background = new SolidColorBrush(Color.FromArgb(24, 255, 255, 255)),
-                BorderThickness = new Thickness(0),
+                Width = 22,
+                Height = 22,
+                CornerRadius = new CornerRadius(6),
+                Background = Brushes.Transparent,
                 Cursor = Cursors.Hand,
-                Padding = new Thickness(0),
-                VerticalContentAlignment = VerticalAlignment.Center,
-                HorizontalContentAlignment = HorizontalAlignment.Center
+                ToolTip = tooltip,
+                VerticalAlignment = VerticalAlignment.Center
             };
+            TextBlock glyph = new TextBlock
+            {
+                Text = text,
+                FontSize = 11,
+                Foreground = new SolidColorBrush(Color.FromArgb(225, 255, 255, 255)),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            btn.Child = glyph;
+            btn.MouseEnter += delegate
+            {
+                btn.Background = new SolidColorBrush(Color.FromArgb(44, 255, 255, 255));
+            };
+            btn.MouseLeave += delegate
+            {
+                btn.Background = Brushes.Transparent;
+            };
+            btn.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
+            {
+                if (onClick != null)
+                {
+                    onClick();
+                }
+                e.Handled = true;
+            };
+            return btn;
         }
 
         internal void BeginInlineRename()
@@ -287,6 +380,14 @@ namespace GhostDesk
             if (_renameBox == null || _titleText == null)
             {
                 return;
+            }
+
+            try
+            {
+                Activate();
+            }
+            catch
+            {
             }
 
             _renameBox.Text = GetGroupTitle();
@@ -440,22 +541,30 @@ namespace GhostDesk
         private void UpdateWindowSize()
         {
             int count = _group != null && _group.Children != null ? _group.Children.Count : 0;
-            int rows = count <= 0 ? 1 : (int)Math.Ceiling(count / 4.0);
+            int cols = Math.Max(2, Math.Min(4, count == 0 ? 2 : count));
+            int rows = count <= 0 ? 1 : (int)Math.Ceiling(count / (double)cols);
             int visibleRows = Math.Max(1, Math.Min(3, rows));
-            Width = 412;
-            Height = 86 + visibleRows * 102;
+            Width = Math.Max(238, OuterShadowMargin * 2.0 + 18.0 + cols * 88.0);
+            Height = OuterShadowMargin * 2.0 + 14.0 + 36.0 + 8.0 + visibleRows * 100.0;
         }
 
-        private void PositionNearAnchor()
+        private void GetDpiScale(out double dpiX, out double dpiY)
         {
-            double dpiX = 1.0;
-            double dpiY = 1.0;
+            dpiX = 1.0;
+            dpiY = 1.0;
             PresentationSource source = PresentationSource.FromVisual(this);
             if (source != null && source.CompositionTarget != null)
             {
                 dpiX = source.CompositionTarget.TransformToDevice.M11;
                 dpiY = source.CompositionTarget.TransformToDevice.M22;
             }
+        }
+
+        private void PositionNearAnchor()
+        {
+            double dpiX;
+            double dpiY;
+            GetDpiScale(out dpiX, out dpiY);
 
             double anchorCenterX = _anchorScreenRect.Left + _anchorScreenRect.Width * 0.5;
             double anchorCenterY = _anchorScreenRect.Top + _anchorScreenRect.Height * 0.5;
@@ -468,29 +577,141 @@ namespace GhostDesk
             double workTop = screenWork.Top / dpiY;
             double workRight = screenWork.Right / dpiX;
             double workBottom = screenWork.Bottom / dpiY;
+            double workCenterX = (workLeft + workRight) * 0.5;
 
-            double targetLeft = (anchorCenterX / dpiX) - Width * 0.5;
-            double targetTop = (anchorCenterY / dpiY) - Height * 0.5;
+            double cardW = Width - OuterShadowMargin * 2.0;
+            double cardH = Height - OuterShadowMargin * 2.0;
+            const double gap = 6.0;
 
-            if (targetLeft + Width > workRight - 8)
+            double regLeft = _parentRegionScreenRect.Left / dpiX;
+            double regTop = _parentRegionScreenRect.Top / dpiY;
+            double regRight = _parentRegionScreenRect.Right / dpiX;
+            double regBottom = _parentRegionScreenRect.Bottom / dpiY;
+            double regCenterX = (regLeft + regRight) * 0.5;
+
+            double anchorTopDip = _anchorScreenRect.Top / dpiY;
+            double anchorCenterXDip = anchorCenterX / dpiX;
+            double alignedTop = Math.Max(workTop + 8.0,
+                Math.Min(workBottom - cardH - 8.0, anchorTopDip - 36.0));
+
+            double cardLeft;
+            double cardTop = alignedTop;
+
+            if (_parentRegionScreenRect.Width > 10 && _parentRegionScreenRect.Height > 10)
             {
-                targetLeft = workRight - Width - 8;
+                bool preferLeft = regCenterX > workCenterX;
+                double leftCandidate = regLeft - gap - cardW;
+                double rightCandidate = regRight + gap;
+
+                if (preferLeft && leftCandidate >= workLeft + 8.0)
+                {
+                    cardLeft = leftCandidate;
+                }
+                else if (!preferLeft && rightCandidate + cardW <= workRight - 8.0)
+                {
+                    cardLeft = rightCandidate;
+                }
+                else if (leftCandidate >= workLeft + 8.0)
+                {
+                    cardLeft = leftCandidate;
+                }
+                else if (rightCandidate + cardW <= workRight - 8.0)
+                {
+                    cardLeft = rightCandidate;
+                }
+                else if (regBottom + gap + cardH <= workBottom - 8.0)
+                {
+                    cardTop = regBottom + gap;
+                    cardLeft = Math.Max(workLeft + 8.0,
+                        Math.Min(workRight - cardW - 8.0, anchorCenterXDip - cardW * 0.5));
+                }
+                else if (regTop - gap - cardH >= workTop + 8.0)
+                {
+                    cardTop = regTop - gap - cardH;
+                    cardLeft = Math.Max(workLeft + 8.0,
+                        Math.Min(workRight - cardW - 8.0, anchorCenterXDip - cardW * 0.5));
+                }
+                else
+                {
+                    cardLeft = Math.Max(workLeft + 8.0,
+                        Math.Min(workRight - cardW - 8.0, anchorCenterXDip - cardW * 0.5));
+                }
             }
-            if (targetLeft < workLeft + 8)
+            else
             {
-                targetLeft = workLeft + 8;
-            }
-            if (targetTop + Height > workBottom - 8)
-            {
-                targetTop = workBottom - Height - 8;
-            }
-            if (targetTop < workTop + 8)
-            {
-                targetTop = workTop + 8;
+                cardLeft = Math.Max(workLeft + 8.0,
+                    Math.Min(workRight - cardW - 8.0, anchorCenterXDip - cardW * 0.5));
             }
 
-            Left = targetLeft;
-            Top = targetTop;
+            Left = cardLeft - OuterShadowMargin;
+            Top = cardTop - OuterShadowMargin;
+        }
+
+        private void StartHoverWatch()
+        {
+            if (_hoverWatchTimer != null)
+            {
+                return;
+            }
+
+            _outsideSinceTicks = 0;
+            _hoverWatchTimer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(90)
+            };
+            _hoverWatchTimer.Tick += HoverWatch_Tick;
+            _hoverWatchTimer.Start();
+        }
+
+        private void StopHoverWatch()
+        {
+            if (_hoverWatchTimer != null)
+            {
+                _hoverWatchTimer.Stop();
+                _hoverWatchTimer.Tick -= HoverWatch_Tick;
+                _hoverWatchTimer = null;
+            }
+        }
+
+        private void HoverWatch_Tick(object sender, EventArgs e)
+        {
+            if (_draggingActive ||
+                _modalDepth > 0 ||
+                HasAnyOpenChildMenu() ||
+                (_renameBox != null && _renameBox.Visibility == Visibility.Visible))
+            {
+                _outsideSinceTicks = 0;
+                return;
+            }
+
+            System.Drawing.Point cursor = System.Windows.Forms.Cursor.Position;
+            Point screenPoint = new Point(cursor.X, cursor.Y);
+
+            bool insidePopup = !IsOutsideWindow(screenPoint, 4.0);
+            bool insideParentRegion = _parentRegionScreenRect.Width > 0 &&
+                screenPoint.X >= _parentRegionScreenRect.Left - 8.0 &&
+                screenPoint.X <= _parentRegionScreenRect.Right + 8.0 &&
+                screenPoint.Y >= _parentRegionScreenRect.Top - 8.0 &&
+                screenPoint.Y <= _parentRegionScreenRect.Bottom + 8.0;
+
+            if (insidePopup || insideParentRegion)
+            {
+                _outsideSinceTicks = 0;
+                return;
+            }
+
+            long now = Stopwatch.GetTimestamp();
+            if (_outsideSinceTicks == 0)
+            {
+                _outsideSinceTicks = now;
+                return;
+            }
+
+            long elapsedTicks = (now - _outsideSinceTicks) * TimeSpan.TicksPerSecond / Stopwatch.Frequency;
+            if (TimeSpan.FromTicks(elapsedTicks).TotalMilliseconds >= 320.0)
+            {
+                SafeClose();
+            }
         }
 
         private void Child_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -559,18 +780,6 @@ namespace GhostDesk
             System.Drawing.Point cursor = System.Windows.Forms.Cursor.Position;
             FinishChildDrag(new Point(cursor.X, cursor.Y));
             e.Handled = true;
-        }
-
-        private void GetDpiScale(out double dpiX, out double dpiY)
-        {
-            dpiX = 1.0;
-            dpiY = 1.0;
-            PresentationSource source = PresentationSource.FromVisual(this);
-            if (source != null && source.CompositionTarget != null)
-            {
-                dpiX = source.CompositionTarget.TransformToDevice.M11;
-                dpiY = source.CompositionTarget.TransformToDevice.M22;
-            }
         }
 
         private void StartChildDrag(DesktopItemControl control, Point screenPoint)

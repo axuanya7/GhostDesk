@@ -118,6 +118,8 @@ namespace GhostDesk
         private List<Rect> _dragSlotRects;
         private DesktopItemControl _mergeTargetControl;
         private GroupFolderWindow _openGroupWindow;
+        private DispatcherTimer _groupHoverOpenTimer;
+        private DesktopItemControl _pendingHoverGroupControl;
         private const double InternalDragExitMargin = 12.0;
         private const double ReorderHysteresis = 8.0;
         private const double ReorderSlideDurationMs = 175.0;
@@ -389,6 +391,11 @@ namespace GhostDesk
                     showExtensions);
                 control.InteractionStarted += delegate { SetInteraction(true); };
                 control.InteractionEnded += delegate { SetInteraction(false); };
+                if (item != null && item.IsGroup)
+                {
+                    control.GroupHoverEntered += GroupTile_HoverEntered;
+                    control.GroupHoverLeft += GroupTile_HoverLeft;
+                }
                 _itemsHost.Children.Add(control);
             }
         }
@@ -1585,6 +1592,12 @@ namespace GhostDesk
             if (_collapsed == collapsed)
             {
                 return;
+            }
+
+            if (collapsed)
+            {
+                CancelPendingGroupHover();
+                CloseOpenGroupWindow();
             }
 
             // 收起 / 展开会改变分区宽度或高度：先记下变化前的尺寸，
@@ -3052,6 +3065,9 @@ namespace GhostDesk
                 return;
             }
 
+            CancelPendingGroupHover();
+            CloseOpenGroupWindow();
+
             ClearAllItemMotions();
             _dragSlotRects = CaptureDragSlotRects();
 
@@ -4206,16 +4222,104 @@ namespace GhostDesk
 
         private void HandleItemOpen(DesktopItem item)
         {
+            CancelPendingGroupHover();
             if (item != null && item.IsGroup)
             {
-                OpenGroupFolder(item);
+                OpenGroupFolder(item, false);
                 return;
             }
 
+            CloseOpenGroupWindow();
             if (_openCallback != null)
             {
                 _openCallback(item);
             }
+        }
+
+        private void CancelPendingGroupHover()
+        {
+            _pendingHoverGroupControl = null;
+            if (_groupHoverOpenTimer != null)
+            {
+                _groupHoverOpenTimer.Stop();
+            }
+        }
+
+        private void CloseOpenGroupWindow()
+        {
+            if (_openGroupWindow != null)
+            {
+                try
+                {
+                    _openGroupWindow.Close();
+                }
+                catch
+                {
+                }
+                _openGroupWindow = null;
+            }
+        }
+
+        private void GroupTile_HoverEntered(DesktopItemControl control)
+        {
+            if (control == null ||
+                control.Model == null ||
+                !control.Model.IsGroup ||
+                _internalDragActive ||
+                _moving ||
+                (_resizeGrip != null && _resizeGrip.IsDragging) ||
+                _renameBox != null ||
+                HasOpenContextMenu ||
+                _collapsed)
+            {
+                return;
+            }
+
+            if (_openGroupWindow != null && ReferenceEquals(_openGroupWindow.GroupModel, control.Model))
+            {
+                return;
+            }
+
+            CancelPendingGroupHover();
+            _pendingHoverGroupControl = control;
+            if (_groupHoverOpenTimer == null)
+            {
+                _groupHoverOpenTimer = new DispatcherTimer
+                {
+                    Interval = TimeSpan.FromMilliseconds(220)
+                };
+                _groupHoverOpenTimer.Tick += GroupHoverOpenTimer_Tick;
+            }
+            _groupHoverOpenTimer.Start();
+        }
+
+        private void GroupTile_HoverLeft(DesktopItemControl control)
+        {
+            if (ReferenceEquals(_pendingHoverGroupControl, control))
+            {
+                CancelPendingGroupHover();
+            }
+        }
+
+        private void GroupHoverOpenTimer_Tick(object sender, EventArgs e)
+        {
+            DesktopItemControl target = _pendingHoverGroupControl;
+            CancelPendingGroupHover();
+            if (target == null ||
+                target.Model == null ||
+                !target.Model.IsGroup ||
+                _internalDragActive ||
+                _moving ||
+                (_resizeGrip != null && _resizeGrip.IsDragging) ||
+                _renameBox != null ||
+                HasOpenContextMenu ||
+                _collapsed ||
+                !target.IsMouseOver)
+            {
+                return;
+            }
+
+            OpenGroupFolder(target.Model, true);
         }
 
         private void CreateEmptyGroup_Click(object sender, RoutedEventArgs e)
@@ -4277,22 +4381,18 @@ namespace GhostDesk
 
         internal void OpenGroupFolder(DesktopItem group)
         {
+            OpenGroupFolder(group, false);
+        }
+
+        internal void OpenGroupFolder(DesktopItem group, bool openedByHover)
+        {
             if (group == null || !group.IsGroup)
             {
                 return;
             }
 
-            if (_openGroupWindow != null)
-            {
-                try
-                {
-                    _openGroupWindow.Close();
-                }
-                catch
-                {
-                }
-                _openGroupWindow = null;
-            }
+            CancelPendingGroupHover();
+            CloseOpenGroupWindow();
 
             Rect anchorRect = new Rect(400, 300, 82, 94);
             DesktopItemControl targetControl = null;
@@ -4322,10 +4422,29 @@ namespace GhostDesk
                 }
             }
 
+            Rect parentRect = anchorRect;
+            try
+            {
+                Point rtl = PointToScreen(new Point(0, 0));
+                Point rbr = PointToScreen(
+                    new Point(
+                        ActualWidth > 0 ? ActualWidth : _expandedWidth,
+                        ActualHeight > 0 ? ActualHeight : _expandedHeight));
+                parentRect = new Rect(rtl, rbr);
+            }
+            catch
+            {
+            }
+
             bool showExtensions = ShouldShowExtensions();
             GroupFolderWindow popup = new GroupFolderWindow(
                 group,
                 anchorRect,
+                parentRect,
+                Background,
+                BorderBrush,
+                Effect,
+                openedByHover,
                 delegate(DesktopItem child)
                 {
                     if (_openCallback != null)
@@ -4382,7 +4501,10 @@ namespace GhostDesk
                 NotifyChanged();
             };
             popup.Show();
-            popup.Activate();
+            if (!openedByHover)
+            {
+                popup.Activate();
+            }
         }
 
         internal void MergeItemsIntoGroup(DesktopItem dragged, DesktopItem target)
@@ -5119,6 +5241,8 @@ namespace GhostDesk
 
         public event Action InteractionStarted;
         public event Action InteractionEnded;
+        public event Action<DesktopItemControl> GroupHoverEntered;
+        public event Action<DesktopItemControl> GroupHoverLeft;
 
         internal void SetMoveOutOfGroupCallback(Action<DesktopItem> callback)
         {
@@ -6071,11 +6195,19 @@ namespace GhostDesk
         private void Control_MouseEnter(object sender, MouseEventArgs e)
         {
             _inner.Background = new SolidColorBrush(Color.FromArgb(42, 255, 255, 255));
+            if (_model != null && _model.IsGroup && GroupHoverEntered != null)
+            {
+                GroupHoverEntered(this);
+            }
         }
 
         private void Control_MouseLeave(object sender, MouseEventArgs e)
         {
             _inner.Background = Brushes.Transparent;
+            if (_model != null && _model.IsGroup && GroupHoverLeft != null)
+            {
+                GroupHoverLeft(this);
+            }
         }
 
         private void Control_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
