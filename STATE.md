@@ -1,17 +1,17 @@
 # STATE —— 唯一事实源
 
-最后更新：2026-12-15 02:15 by Antigravity/批次1-2缺陷修复与低占用优化
+最后更新：2026-12-15 02:16 by Antigravity/修复VPN检查更新403并发布v1.6.1
 
 > 规矩：动任何文件之前先读这份；要走的时候把这份补上。多个 Agent、多个会话同时开的时候，靠下面的「占用」和「会话登记」两张表不打架。
 
 ## 现在在做什么
 
-`v1.6.0` 正式版已发布，等用户自己点「检查更新」（遵循硬约束：**未覆盖本机 `bin\GhostDesk.exe`**）。本版在 `v1.5.1` 基础上包含：①**分区内图标二次分类分组**（`327941d`..`200cb88`：拖拽图标叠加合成四宫格分组方格、右键新建/移入/重命名/自定义图标/解散/全部放回桌面、匹配父分区实时玻璃材质的 `GroupFolderWindow` 原地居中展开并虚化底层图标、隐藏右侧滚动条、鼠标移开即刻收起、拖出弹窗全程无激活穿透浮窗显示图标且仅剩 1 项自动还原为普通图标）；②**分组标题栏拖拽移动**（展开后按住弹窗顶部标题栏可直接拖动移动整个分组方格）；③**分组悬停展开延迟可调**（`AppConfig.GroupHoverOpenDelayMs`，默认 380ms，设置中心「隐身与交互」滑块支持 0~1500ms 实时调节）。commit `7f9c043 Release GhostDesk v1.6.0: 分区内图标二次分类分组与悬停延迟设置`，tag `v1.6.0`，Release 上 `GhostDesk-Setup-1.6.0.exe`（2658545 B）与 `GhostDesk-v1.6.0-win-x64.zip`（477080 B）均已上传。
+`v1.6.1` 正式版已发布，等用户先关掉 VPN 点「检查更新」升到 `v1.6.1` 后即可在开 VPN 状态下正常检查更新（遵循硬约束：**未覆盖本机 `bin\GhostDesk.exe`**）。本版在 `v1.6.0`（含批次 1-2 缺陷修复与低占用优化）基础上新增：①`UpdateChecker` 四级检查更新兜底链路（`api.github.com` 列表 API 遇 403/429 限流时自动降级走 `releases.atom` 解析版本列表与纯文本更新说明，仍不可用时优先走 `releases/latest` 网页 `302` 重定向，彻底规避共享 VPN 出口 IP 限流）；②`Updater.Download` 增加代理断连自动重试（最多 2 次，失败自动清理残留临时文件）。commit `8c941fd Release GhostDesk v1.6.1: 检查更新增加网页Atom与重定向兜底规避VPN下403限流`，tag `v1.6.1`，Release 上 `GhostDesk-Setup-1.6.1.exe`（2663730 B）与 `GhostDesk-v1.6.1-win-x64.zip`（483873 B）均已上传。
 
 ## 下次从哪继续
 
-- 上次停在哪：`v1.6.0` 已发布（tag `v1.6.0`，commit `7f9c043`），本机 `bin\GhostDesk.exe` 保持原样未覆盖，等用户自行点「检查更新」升级验收。
-- 下次先执行什么：等用户通过「检查更新」升到 `v1.6.0` 后验收：①分区内图标二次分类分组（悬停原地展开、移开即收、拖出浮窗显示、仅剩 1 项自动还原）；②展开后按住顶部标题栏拖拽移动分组方格；③设置中心「隐身与交互」分组悬停展开延迟滑块。
+- 上次停在哪：`v1.6.1` 已发布（tag `v1.6.1`，commit `8c941fd`），本机 `bin\GhostDesk.exe` 保持原样未覆盖，等用户自行点「检查更新」升级验收。
+- 下次先执行什么：等用户通过「检查更新」升到 `v1.6.1` 后验收：①开启共享 VPN 状态下点击「检查更新」不再报 `(403) 已禁止`；②`v1.6.0` 分区内图标二次分类分组、标题栏拖拽移动与悬停展开延迟设置。
 - 不预期换哪条路：不引入 `.csproj` / MSBuild，继续用 `build.ps1` 里的 `csc.exe` 单条命令编译；不把 `src` 拆成多项目；不改成「搬动用户文件」的收纳方式（见「已知的坑」第一条）；**不替用户升级他本机的运行版本**（他习惯了点「检查更新」自己装）。
 
 ## 占用（同一块地只许一个 Agent 会话动，改完就删这一整行）
@@ -25,6 +25,7 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 
 | 会话 | 管什么 | 最后活动 | 备注 |
 |---|---|---|---|
+| ~~Antigravity / 修复VPN检查更新403并发布v1.6.1（已收工）~~ | `src\AppInfo.cs`、`src\UpdateChecker.cs`、`src\Updater.cs`、`README.md`、`STATE.md` | 2026-12-15 02:16 | 新增 releases.atom 与网页重定向兜底规避 VPN 403 限流并发布 v1.6.1（34+9 项测试全通过） |
 | ~~Antigravity / 批次1-2缺陷修复与低占用优化（已收工）~~ | `src\Interop.cs`、`IconHelper.cs`、`DesktopWindow.cs`、`Program.cs`、`ScheduledTaskRunner.cs`、`UpdateChecker.cs`、`GlassTheme.cs`、`StorageSafety.cs`、`STATE.md` | 2026-12-15 02:15 | 修复B01/B04/B05/B09/B12/B13/B14/B16(StorageSafety)并落地P01/P03/P04/P08(GlassTheme)/P10/P11（34+5项测试全通过） |
 | ~~Antigravity / 发布v1.6.0正式版（已收工）~~ | `src\AppInfo.cs`、`README.md`、`STATE.md` | 2026-12-15 02:04 | 版本 1.5.1→1.6.0、隔离打包并发布 v1.6.0 正式版（34项回归测试通过） |
 | ~~Antigravity / 修复标题栏拖拽交接并新增悬停延迟设置（已收工）~~ | `src\AppConfig.cs`、`DesktopWindow.cs`、`RegionControl.cs`、`SettingsWindow.cs`、`STATE.md` | 2026-12-15 01:57 | 修复标题栏拖拽交接坐标失真与悬停闪框 + 设置页新增分组悬停展开延迟滑块（34+20测试通过） |
@@ -52,6 +53,8 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 ## 最近改动
 
 > 每条格式：〔时间〕Agent/会话 做了什么 → 结论落在 路径。历史条目按原样保留，不追溯。
+
+- 〔2026-12-15 02:16〕Antigravity/修复VPN检查更新403并发布v1.6.1 修复开共享 VPN 时检查更新因未认证 `api.github.com` 限流报 `(403) 已禁止` 的问题并发布 `v1.6.1`：①`AppInfo` 新增 `ReleasesAtomUrl` 并升版 `1.6.0→1.6.1`；②`UpdateChecker` 新增 `IsRateLimitOrForbidden`、`DownloadReleaseListFromAtom`、`ParseAtomFeed`、`ConvertAtomHtmlToPlainText` 与 `DownloadLatestReleaseFromWebRedirect`，在 API 403/429 时自动降级走 `releases.atom` 与 `releases/latest` 网页 `302` 重定向；③`Updater.Download` 增加 2 次下载重试与残留清理；④`README.md` 同步两条 `v1.6.1` 下载链接；在 `%TEMP%` 隔离副本构建并通过 `StorageLifecycleTests.exe`（34 passed, 0 failed）与实时走 `127.0.0.1:65532` VPN 代理的 `UpdateCheckerVpnVerify.exe`（9 passed, 0 failed），未触碰本机 `bin\GhostDesk.exe`；产出 `GhostDesk-Setup-1.6.1.exe`（2663730 B）与 `GhostDesk-v1.6.1-win-x64.zip`（483873 B），commit `8c941fd`、tag `v1.6.1` 推送 `origin` 并发布 GitHub Release → 结论落在 `src\AppInfo.cs`、`src\UpdateChecker.cs`、`src\Updater.cs`、`README.md`、`STATE.md`。
 
 - 〔2026-12-15 02:15〕Antigravity/批次1-2缺陷修复与低占用优化 完成诊断报告批次 1 与批次 2（不涉及 `RegionControl.cs` / `GroupFolderWindow.cs`）：①修复 `IconHelper` 中 `SHGetFileInfo` 返回值误当 `HICON` 与 `info.hIcon` / `ToBitmap()` / `IShellItemImageFactory` 句柄泄漏（`B01`）、`Program.CreateTrayIcon` 兜底句柄释放（`B01`）、全屏暂停时 `_layerRestoreTimer` 被 200ms 轮询饿死（`B04`）、`DesktopWindow` 高频轮询改 Win32 `OpenProcess` + `QueryFullProcessImageName` 并静态缓存 `CurrentProcessId` 与定期清理 `_processNameCache`（`B05`）、自动更新重启不再清空 `ShowHiddenFiles`（`B09`）、`ScheduledTaskRunner.ResolveFirstRunUtc` 补传 `OnceDate` 且完成后通过 `TasksChanged` 刷新设置页（`B12`）、`ApplyDesktopAreaBounds` 同步 `_guideLayer` 与 `OnClosed` 清理钩子/定时器（`B13`）、`Program` 后台更新回调 `Dispatcher` 判空与 `UpdateChecker.BuildDownloadUrl` 优先匹配 `.zip` asset（`B14`）、`StorageManifest.FindOrphans` 锁内快照字典（`B16`）；②落地低占用优化：`DesktopWindow` 全屏检测改 `SetWinEventHook` 事件驱动 + 复用 `StringBuilder` + `WM_SETTINGCHANGE` 仅响应 `SPI_SETWORKAREA`/工作区变化（`P01`/`P04`）、`ScheduledTaskRunner` 改动态精确睡眠并在无启用任务时停表（`P03`）、`GlassTheme` 全部命名画刷与 `CreateBrush` 冻结缓存（`P08`）、`IconHelper` 缩略图长边限 96px 与 256 项 LRU 缓存（`P10`）、启动与关闭设置页后单次工作集裁剪（`P11`）；隔离编译 0 警告，34 项回归测试 + 5 项批次 1-2 专项测试全通过（未触碰本机 `bin\GhostDesk.exe`） → 结论落在 `src\Interop.cs`、`src\IconHelper.cs`、`src\DesktopWindow.cs`、`src\Program.cs`、`src\ScheduledTaskRunner.cs`、`src\UpdateChecker.cs`、`src\GlassTheme.cs`、`src\StorageSafety.cs`、`STATE.md`。
 
