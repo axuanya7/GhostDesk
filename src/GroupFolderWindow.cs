@@ -4,6 +4,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
 
@@ -35,10 +36,12 @@ namespace GhostDesk
         private TextBlock _emptyHint;
 
         private DesktopItemControl _draggingControl;
-        private DesktopItemControl _dragGhost;
-        private TranslateTransform _dragGhostMotion;
+        private Window _dragGhostWindow;
+        private Border _dragOutBadge;
         private Point _dragStartScreen;
-        private Point _dragGrabOffset;
+        private Point _dragGrabOffsetScreen;
+        private Point _dragGrabOffsetDip;
+        private const double DragGhostPadding = 18.0;
         private bool _dragCandidate;
         private bool _draggingActive;
         private List<DesktopItemControl> _dragPreviewOrder;
@@ -424,7 +427,7 @@ namespace GhostDesk
 
         private void RefreshAfterChildMutation()
         {
-            if (_group == null || _group.Children == null || _group.Children.Count == 0)
+            if (_group == null || _group.Children == null || _group.Children.Count <= 1)
             {
                 SafeClose();
                 return;
@@ -558,6 +561,18 @@ namespace GhostDesk
             e.Handled = true;
         }
 
+        private void GetDpiScale(out double dpiX, out double dpiY)
+        {
+            dpiX = 1.0;
+            dpiY = 1.0;
+            PresentationSource source = PresentationSource.FromVisual(this);
+            if (source != null && source.CompositionTarget != null)
+            {
+                dpiX = source.CompositionTarget.TransformToDevice.M11;
+                dpiY = source.CompositionTarget.TransformToDevice.M22;
+            }
+        }
+
         private void StartChildDrag(DesktopItemControl control, Point screenPoint)
         {
             if (control == null)
@@ -578,42 +593,138 @@ namespace GhostDesk
                 }
             }
 
-            Point layerPt = _dragLayer.PointFromScreen(screenPoint);
-            Point topLeft = control.TranslatePoint(new Point(0, 0), _dragLayer);
-            _dragGrabOffset = new Point(layerPt.X - topLeft.X, layerPt.Y - topLeft.Y);
+            double dpiX;
+            double dpiY;
+            GetDpiScale(out dpiX, out dpiY);
+            Point controlTopLeftScreen = control.PointToScreen(new Point(0, 0));
+            _dragGrabOffsetScreen = new Point(
+                screenPoint.X - controlTopLeftScreen.X,
+                screenPoint.Y - controlTopLeftScreen.Y);
+            _dragGrabOffsetDip = new Point(
+                _dragGrabOffsetScreen.X / dpiX,
+                _dragGrabOffsetScreen.Y / dpiY);
 
-            _dragGhost = control.CreateDragClone();
-            _dragGhost.Width = control.ActualWidth > 0 ? control.ActualWidth : 82;
-            _dragGhost.Height = control.ActualHeight > 0 ? control.ActualHeight : 94;
-            _dragGhost.Opacity = 0.94;
-            _dragGhost.IsHitTestVisible = false;
-            _dragGhostMotion = new TranslateTransform();
-            _dragGhost.RenderTransform = _dragGhostMotion;
-            _dragLayer.Children.Add(_dragGhost);
-            Canvas.SetLeft(_dragGhost, topLeft.X);
-            Canvas.SetTop(_dragGhost, topLeft.Y);
+            DesktopItemControl ghost = control.CreateDragClone();
+            ghost.Width = control.ActualWidth > 0 ? control.ActualWidth : 82;
+            ghost.Height = control.ActualHeight > 0 ? control.ActualHeight : 94;
+            ghost.Opacity = 0.96;
+            ghost.IsHitTestVisible = false;
+            ghost.RenderTransformOrigin = new Point(0.5, 0.5);
+            ghost.RenderTransform = new ScaleTransform(1.06, 1.06);
+            ghost.Effect = new DropShadowEffect
+            {
+                Color = Colors.Black,
+                BlurRadius = 14,
+                ShadowDepth = 4,
+                Opacity = 0.35
+            };
+
+            _dragOutBadge = new Border
+            {
+                Background = new SolidColorBrush(Color.FromArgb(228, 36, 118, 228)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(140, 180, 220, 255)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(7, 2, 7, 2),
+                Margin = new Thickness(0, 4, 0, 0),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Visibility = Visibility.Collapsed
+            };
+            _dragOutBadge.Child = new TextBlock
+            {
+                Text = "↗ 松手移出分组",
+                FontSize = 10.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Brushes.White
+            };
+
+            StackPanel ghostHost = new StackPanel
+            {
+                Orientation = Orientation.Vertical,
+                Margin = new Thickness(DragGhostPadding),
+                IsHitTestVisible = false
+            };
+            ghostHost.Children.Add(ghost);
+            ghostHost.Children.Add(_dragOutBadge);
+
+            _dragGhostWindow = new Window
+            {
+                WindowStyle = WindowStyle.None,
+                AllowsTransparency = true,
+                Background = Brushes.Transparent,
+                ShowInTaskbar = false,
+                Topmost = true,
+                ShowActivated = false,
+                Focusable = false,
+                IsHitTestVisible = false,
+                ResizeMode = ResizeMode.NoResize,
+                SizeToContent = SizeToContent.WidthAndHeight,
+                Content = ghostHost
+            };
+            _dragGhostWindow.SourceInitialized += delegate
+            {
+                try
+                {
+                    IntPtr hwnd = new WindowInteropHelper(_dragGhostWindow).Handle;
+                    if (hwnd != IntPtr.Zero)
+                    {
+                        long exStyle = NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
+                        exStyle |= NativeMethods.WS_EX_TRANSPARENT |
+                            NativeMethods.WS_EX_NOACTIVATE |
+                            NativeMethods.WS_EX_TOOLWINDOW;
+                        NativeMethods.SetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(exStyle));
+                    }
+                }
+                catch
+                {
+                }
+            };
+
+            PositionDragGhostWindow(screenPoint, dpiX, dpiY);
+            _dragGhostWindow.Show();
 
             control.SetDragPlaceholderState(true);
             control.CaptureMouse();
         }
 
-        private void UpdateChildDrag(Point screenPoint)
+        private void PositionDragGhostWindow(Point screenPoint, double dpiX, double dpiY)
         {
-            if (_dragGhost == null || _dragGhostMotion == null || _draggingControl == null)
+            if (_dragGhostWindow == null)
             {
                 return;
             }
 
-            Point layerPt = _dragLayer.PointFromScreen(screenPoint);
-            double left = Canvas.GetLeft(_dragGhost);
-            double top = Canvas.GetTop(_dragGhost);
-            _dragGhostMotion.X = layerPt.X - _dragGrabOffset.X - left;
-            _dragGhostMotion.Y = layerPt.Y - _dragGrabOffset.Y - top;
+            _dragGhostWindow.Left = (screenPoint.X - _dragGrabOffsetScreen.X) / dpiX - DragGhostPadding;
+            _dragGhostWindow.Top = (screenPoint.Y - _dragGrabOffsetScreen.Y) / dpiY - DragGhostPadding;
+        }
+
+        private void UpdateChildDrag(Point screenPoint)
+        {
+            if (_dragGhostWindow == null || _draggingControl == null)
+            {
+                return;
+            }
+
+            double dpiX;
+            double dpiY;
+            GetDpiScale(out dpiX, out dpiY);
+            PositionDragGhostWindow(screenPoint, dpiX, dpiY);
+
+            bool outside = IsOutsideWindow(screenPoint, 18.0);
+            if (_dragOutBadge != null)
+            {
+                _dragOutBadge.Visibility = outside ? Visibility.Visible : Visibility.Collapsed;
+            }
+
+            if (outside)
+            {
+                return;
+            }
 
             Point hostPt = _itemsHost.PointFromScreen(screenPoint);
             Point hit = new Point(
-                hostPt.X - _dragGrabOffset.X + 41.0,
-                hostPt.Y - _dragGrabOffset.Y + 47.0);
+                hostPt.X - _dragGrabOffsetDip.X + 41.0,
+                hostPt.Y - _dragGrabOffsetDip.Y + 47.0);
 
             int currentIndex = _dragPreviewOrder.IndexOf(_draggingControl);
             int targetIndex = RegionControl.FindDragSlotIndex(_dragSlotRects, hit, currentIndex);
@@ -705,12 +816,18 @@ namespace GhostDesk
             _dragCandidate = false;
             _draggingActive = false;
 
-            if (_dragGhost != null)
+            if (_dragGhostWindow != null)
             {
-                _dragLayer.Children.Remove(_dragGhost);
-                _dragGhost = null;
+                try
+                {
+                    _dragGhostWindow.Close();
+                }
+                catch
+                {
+                }
+                _dragGhostWindow = null;
             }
-            _dragGhostMotion = null;
+            _dragOutBadge = null;
 
             if (_draggingControl != null)
             {

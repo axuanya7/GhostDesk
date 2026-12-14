@@ -1,6 +1,6 @@
 # STATE —— 唯一事实源
 
-最后更新：2026-12-15 00:57 by Antigravity/分区内图标二次分类分组
+最后更新：2026-12-15 01:03 by Antigravity/分组拖出图标显示与单项自动还原
 
 > 规矩：动任何文件之前先读这份；要走的时候把这份补上。多个 Agent、多个会话同时开的时候，靠下面的「占用」和「会话登记」两张表不打架。
 
@@ -25,6 +25,7 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 
 | 会话 | 管什么 | 最后活动 | 备注 |
 |---|---|---|---|
+| ~~Antigravity / 分组拖出图标显示与单项自动还原（已收工）~~ | `src\GroupFolderWindow.cs`、`src\RegionControl.cs`、`STATE.md` | 2026-12-15 01:03 | 弹窗拖出浮窗显示图标 + 仅剩1项时自动还原为普通图标（34+17 项测试通过） |
 | ~~Antigravity / 分区内图标二次分类分组（已收工）~~ | `src\AppConfig.cs`、`ItemStorage.cs`、`DesktopWindow.cs`、`Program.cs`、`ShortcutPathRepair.cs`、`SettingsWindow.cs`、`RegionControl.cs`、`GroupFolderWindow.cs`、`STATE.md` | 2026-12-15 00:57 | 新增分区内图标二次分类分组方格、拖拽合并、玻璃弹窗与重命名（34+14 项测试通过） |
 | ~~Antigravity / 图标去黑边与发布v1.5.1（已收工）~~ | `assets\GhostDesk*`、`src\AppInfo.cs`、`README.md`、`STATE.md` | 2026-12-09 20:44 | 去除图标黑边并打包发布 v1.5.1 正式版 |
 | ~~Antigravity / 分区图标拖动换位优化（已收工）~~ | `src\RegionControl.cs`、`STATE.md` | 2026-12-09 15:10 | 修复分区内图标拖动换位命中、占位提示、防抖动与落位动画（34+14 项测试通过） |
@@ -44,6 +45,8 @@ Agent 写产品名（DSH / Claude Code / Codex / Antigravity / WorkBuddy），�
 ## 最近改动
 
 > 每条格式：〔时间〕Agent/会话 做了什么 → 结论落在 路径。历史条目按原样保留，不追溯。
+
+- 〔2026-12-15 01:03〕Antigravity/分组拖出图标显示与单项自动还原 修复分组弹窗内拖出体验与单图标自动还原：①`GroupFolderWindow` 拖动子图标时改用全局无激活穿透浮窗（`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`、`ShowActivated=false`）绘制拖曳幽灵图标，拖出弹窗外（>18px）时图标全程可见并附带「↗ 松手移出分组」提示徽标；②`RegionControl` 新增 `CollapseGroupIfSingleOrEmpty`，在 `MoveItemOutOfGroup`、`RemoveChildFromGroup`、`RestoreChildFromGroupToDesktop` 后若分组仅剩 1 项则自动拆组把该图标原地恢复为普通方格，若为 0 项则移除，且 `GroupFolderWindow.RefreshAfterChildMutation` 同步自动关闭；34 项回归测试 + 17 项分组专项测试全通过，同步重编 `.testdata\drag-preview\GhostDesk-DragTest.exe` 与 `.testdata\ui-preview\GhostDesk-FullTest.exe`（未触碰 `bin\GhostDesk.exe`） → 结论落在 `src\GroupFolderWindow.cs`、`src\RegionControl.cs`、`STATE.md`。
 
 - 〔2026-12-15 00:57〕Antigravity/分区内图标二次分类分组 新增分区内图标二次分类分组方格功能：①数据模型 `DesktopItem.TypeGroup="group"` 与 `Children`（限制单层嵌套），`ConfigStore.Save/Normalize` 兼容序列化与反序列化，同步更新 `ItemStorage`、`DesktopWindow`、`Program`、`ShortcutPathRepair` 与 `SettingsWindow` 按 `EnumerateLeafItems` 统计及退出时还原分组内桌面隐藏项；②新建 `src\GroupFolderWindow.cs` 磨砂玻璃分组弹窗（支持内联点击标题/`✎`改名、弹窗内拖拽重排、拖出弹窗外 18px 放回分区、外部拖入加项与右键「移出分组」）；③`RegionControl` 支持四宫格缩略图方格与数量角标、`FindDragSlotAction` 中心 17px 合并区拖拽合并与蓝色高亮、右键「新建 -> 图标分组...」「移入分组」「重命名分组」「自定义图标...」「解散分组」「全部放回桌面」；隔离编译通过，34 项回归测试 + 14 项分组专项测试全通过，同步更新 `.testdata\drag-preview\GhostDesk-DragTest.exe` 与 `.testdata\ui-preview\GhostDesk-FullTest.exe`（未触碰 `bin\GhostDesk.exe`） → 结论落在 `src\AppConfig.cs`、`src\ItemStorage.cs`、`src\DesktopWindow.cs`、`src\Program.cs`、`src\ShortcutPathRepair.cs`、`src\SettingsWindow.cs`、`src\RegionControl.cs`、`src\GroupFolderWindow.cs`、`STATE.md`。
 

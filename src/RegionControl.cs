@@ -4565,6 +4565,35 @@ namespace GhostDesk
             NotifyChanged();
         }
 
+        internal void CollapseGroupIfSingleOrEmpty(DesktopItem group)
+        {
+            if (group == null || !group.IsGroup)
+            {
+                return;
+            }
+
+            int groupIndex = _model.Items.IndexOf(group);
+            if (groupIndex < 0)
+            {
+                return;
+            }
+
+            int count = group.Children == null ? 0 : group.Children.Count;
+            if (count == 0)
+            {
+                _model.Items.RemoveAt(groupIndex);
+            }
+            else if (count == 1)
+            {
+                DesktopItem remaining = group.Children[0];
+                _model.Items.RemoveAt(groupIndex);
+                if (remaining != null && !remaining.IsGroup)
+                {
+                    _model.Items.Insert(groupIndex, remaining);
+                }
+            }
+        }
+
         internal void MoveItemOutOfGroup(DesktopItem group, DesktopItem child)
         {
             if (group == null || child == null ||
@@ -4584,10 +4613,7 @@ namespace GhostDesk
                 _model.Items.Insert(groupIndex + 1, child);
             }
 
-            if (group.Children.Count == 0)
-            {
-                _model.Items.Remove(group);
-            }
+            CollapseGroupIfSingleOrEmpty(group);
 
             RefreshItems();
             NotifyChanged();
@@ -4668,10 +4694,7 @@ namespace GhostDesk
             }
 
             SynchronizeVisibility(child);
-            if (group.Children.Count == 0)
-            {
-                _model.Items.Remove(group);
-            }
+            CollapseGroupIfSingleOrEmpty(group);
 
             RefreshItems();
             NotifyChanged();
@@ -4721,10 +4744,7 @@ namespace GhostDesk
                 return false;
             }
 
-            if (group.Children.Count == 0)
-            {
-                _model.Items.Remove(group);
-            }
+            CollapseGroupIfSingleOrEmpty(group);
 
             RefreshItems();
             NotifyChanged();
