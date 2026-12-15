@@ -8,6 +8,8 @@ qa/
 *.log
 *.bak
 *.bak-*
+backups/
+.backups/
 
 
 docs/
