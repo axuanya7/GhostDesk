@@ -172,7 +172,7 @@ namespace GhostDesk
                 : GlassTheme.TextPrimaryBrush;
         }
 
-        private static BitmapSource LoadImage(string resourceName)
+        internal static BitmapSource LoadImage(string resourceName)
         {
             using (Stream stream = Assembly.GetExecutingAssembly()
                 .GetManifestResourceStream("GhostDesk." + resourceName))
@@ -218,6 +218,140 @@ namespace GhostDesk
             bitmap.Render(frame);
             bitmap.Freeze();
             return bitmap;
+        }
+    }
+
+    internal sealed class ContactWindow : Window
+    {
+        private const string DouyinId = "axuanya_seeu";
+
+        public static void ShowContact()
+        {
+            ContactWindow window = new ContactWindow();
+            window.Show();
+        }
+
+        public ContactWindow()
+        {
+            Title = "联系作者";
+            Width = 370;
+            SizeToContent = SizeToContent.Height;
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            ShowInTaskbar = false;
+            Topmost = true;
+            ResizeMode = ResizeMode.NoResize;
+            GlassTheme.ConfigureWindow(this);
+
+            SourceInitialized += delegate
+            {
+                GlassTheme.EnableAcrylic(this);
+            };
+
+            PreviewKeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.Key == Key.Escape)
+                {
+                    Close();
+                }
+            };
+
+            Border surface = new Border();
+            surface.Margin = new Thickness(1);
+            surface.CornerRadius = new CornerRadius(18);
+            surface.Background = GlassTheme.CreateBrush(230, 12, 16, 25);
+            surface.BorderBrush = GlassTheme.HairlineBrush;
+            surface.BorderThickness = new Thickness(1);
+            surface.Padding = new Thickness(22, 20, 22, 22);
+            surface.MouseLeftButtonDown += Surface_MouseLeftButtonDown;
+
+            StackPanel panel = new StackPanel();
+            surface.Child = panel;
+
+            TextBlock title = GlassTheme.CreateText("联系作者", 21, false);
+            title.FontWeight = FontWeights.SemiBold;
+            title.HorizontalAlignment = HorizontalAlignment.Center;
+            panel.Children.Add(title);
+            title.MouseLeftButtonDown += Surface_MouseLeftButtonDown;
+
+            TextBlock subtitle = GlassTheme.CreateText(
+                "使用中遇到问题或有功能建议，欢迎打开抖音扫码联系作者。",
+                12,
+                true);
+            subtitle.Margin = new Thickness(0, 8, 0, 16);
+            subtitle.TextWrapping = TextWrapping.Wrap;
+            subtitle.HorizontalAlignment = HorizontalAlignment.Center;
+            panel.Children.Add(subtitle);
+            subtitle.MouseLeftButtonDown += Surface_MouseLeftButtonDown;
+
+            Border imageFrame = new Border();
+            imageFrame.HorizontalAlignment = HorizontalAlignment.Center;
+            imageFrame.Background = GlassTheme.CreateBrush(255, 44, 50, 64);
+            imageFrame.BorderBrush = GlassTheme.HairlineBrush;
+            imageFrame.BorderThickness = new Thickness(1);
+            imageFrame.CornerRadius = new CornerRadius(12);
+            imageFrame.Padding = new Thickness(6);
+            imageFrame.ClipToBounds = true;
+
+            Image qrImage = new Image();
+            qrImage.Width = 264;
+            qrImage.MaxHeight = 396;
+            qrImage.Stretch = Stretch.Uniform;
+            RenderOptions.SetBitmapScalingMode(qrImage, BitmapScalingMode.HighQuality);
+            qrImage.Source = DonateWindow.LoadImage("contact-douyin.jpg");
+            imageFrame.Child = qrImage;
+            panel.Children.Add(imageFrame);
+
+            TextBlock hint = GlassTheme.CreateText(
+                "抖音：小柚子（抖音号：" + DouyinId + "）",
+                12,
+                true);
+            hint.HorizontalAlignment = HorizontalAlignment.Center;
+            hint.Margin = new Thickness(0, 12, 0, 16);
+            panel.Children.Add(hint);
+
+            StackPanel actions = new StackPanel();
+            actions.Orientation = Orientation.Horizontal;
+            actions.HorizontalAlignment = HorizontalAlignment.Center;
+
+            Button copyId = GlassTheme.CreateButton("复制抖音号", ButtonKind.Ghost);
+            copyId.Margin = new Thickness(0, 0, 10, 0);
+            copyId.Click += delegate
+            {
+                try
+                {
+                    System.Windows.Clipboard.SetText(DouyinId);
+                    copyId.Content = "已复制抖音号";
+                }
+                catch
+                {
+                }
+            };
+            actions.Children.Add(copyId);
+
+            Button close = GlassTheme.CreateButton("关闭", ButtonKind.Primary);
+            close.Width = 104;
+            close.Click += delegate { Close(); };
+            actions.Children.Add(close);
+
+            panel.Children.Add(actions);
+
+            Content = surface;
+        }
+
+        private void Surface_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            if (e.ButtonState != MouseButtonState.Pressed)
+            {
+                return;
+            }
+
+            try
+            {
+                DragMove();
+            }
+            catch
+            {
+            }
         }
     }
 }

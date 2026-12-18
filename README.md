@@ -63,4 +63,10 @@ GhostDesk 不会搬动、复制或删除你的文件。
 
 程序不创建收纳目录，也不保存文件副本。配置与备份位于 `%APPDATA%\GhostDesk`。
 
+## 联系作者
+
+使用过程中如有问题、建议或反馈，欢迎打开抖音扫码联系作者（抖音号：`axuanya_seeu`）：
+
+<img src="assets/contact-douyin.jpg" alt="作者抖音二维码（小柚子 · axuanya_seeu）" width="260" />
+
 

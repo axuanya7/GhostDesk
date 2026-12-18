@@ -3419,11 +3419,23 @@ namespace GhostDesk
             Grid.SetColumn(supportInfo, 0);
             supportGrid.Children.Add(supportInfo);
 
+            StackPanel supportActions = new StackPanel();
+            supportActions.Orientation = Orientation.Horizontal;
+            supportActions.VerticalAlignment = VerticalAlignment.Center;
+
+            Button contact = GlassTheme.CreateButton("联系作者", ButtonKind.Ghost);
+            contact.Margin = new Thickness(0, 0, 10, 0);
+            contact.VerticalAlignment = VerticalAlignment.Center;
+            contact.Click += Contact_Click;
+            supportActions.Children.Add(contact);
+
             Button donate = GlassTheme.CreateButton("请作者喝一杯", ButtonKind.Primary);
             donate.VerticalAlignment = VerticalAlignment.Center;
             donate.Click += Donate_Click;
-            Grid.SetColumn(donate, 1);
-            supportGrid.Children.Add(donate);
+            supportActions.Children.Add(donate);
+
+            Grid.SetColumn(supportActions, 1);
+            supportGrid.Children.Add(supportActions);
 
             supportCard.Child = supportGrid;
             page.Children.Add(supportCard);
@@ -5059,6 +5071,11 @@ namespace GhostDesk
             {
                 _checkForUpdates();
             }
+        }
+
+        private void Contact_Click(object sender, RoutedEventArgs e)
+        {
+            ContactWindow.ShowContact();
         }
 
         private void Donate_Click(object sender, RoutedEventArgs e)
