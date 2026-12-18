@@ -30,7 +30,7 @@ namespace GhostDesk
         private ScheduledTaskRunner _scheduledTaskRunner;
 
         /// <summary>当前配置文件结构版本。旧版本升级时靠它触发一次性迁移。</summary>
-        internal const int ConfigVersion = 2;
+        internal const int ConfigVersion = 3;
 
         public DesktopWindow Desktop
         {
@@ -1177,21 +1177,27 @@ namespace GhostDesk
                         return;
                     }
 
+                    string currentExe = System.Reflection.Assembly.GetEntryAssembly().Location;
                     object existingValue = key.GetValue("GhostDesk");
                     string existingPath = existingValue as string;
                     object legacyValue = key.GetValue("DesktopZen");
-                    if (string.IsNullOrWhiteSpace(existingPath) ||
-                        existingPath.IndexOf("DesktopZen.exe", StringComparison.OrdinalIgnoreCase) >= 0)
+                    if (legacyValue != null)
                     {
-                        if (legacyValue != null || !string.IsNullOrWhiteSpace(existingPath))
+                        if (IsEligibleAutoStartExecutable(currentExe))
                         {
-                            key.SetValue("GhostDesk", "\"" + System.Reflection.Assembly.GetEntryAssembly().Location + "\"");
+                            key.SetValue("GhostDesk", "\"" + currentExe + "\"");
                         }
-
-                        if (legacyValue != null)
-                        {
-                            key.DeleteValue("DesktopZen", false);
-                        }
+                        key.DeleteValue("DesktopZen", false);
+                    }
+                    else if (!string.IsNullOrWhiteSpace(existingPath) &&
+                        ShouldUpdateAutoStartRegistryPath(
+                            existingPath,
+                            currentExe,
+                            AppInfo.Version,
+                            File.Exists,
+                            GetExecutableFileVersion))
+                    {
+                        key.SetValue("GhostDesk", "\"" + currentExe + "\"");
                     }
 
                     object value = key.GetValue("GhostDesk");
@@ -1200,6 +1206,152 @@ namespace GhostDesk
             }
             catch
             {
+            }
+        }
+
+        internal static string ExtractExecutablePath(string command)
+        {
+            if (string.IsNullOrWhiteSpace(command))
+            {
+                return "";
+            }
+
+            string trimmed = command.Trim();
+            if (trimmed[0] == '"')
+            {
+                int closing = trimmed.IndexOf('"', 1);
+                if (closing > 1)
+                {
+                    return trimmed.Substring(1, closing - 1).Trim();
+                }
+
+                return trimmed.Trim('"').Trim();
+            }
+
+            int exeIndex = trimmed.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+            if (exeIndex >= 0)
+            {
+                return trimmed.Substring(0, exeIndex + 4).Trim();
+            }
+
+            return trimmed;
+        }
+
+        internal static bool IsEligibleAutoStartExecutable(string exePath)
+        {
+            if (string.IsNullOrWhiteSpace(exePath))
+            {
+                return false;
+            }
+
+            string fileName;
+            string fullPath;
+            try
+            {
+                fullPath = Path.GetFullPath(exePath.Trim());
+                fileName = Path.GetFileName(fullPath);
+            }
+            catch
+            {
+                return false;
+            }
+
+            if (!string.Equals(fileName, "GhostDesk.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (fullPath.IndexOf("\\.testdata\\", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                string tempRoot = Path.GetFullPath(Path.GetTempPath())
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) +
+                    Path.DirectorySeparatorChar;
+                if (fullPath.StartsWith(tempRoot, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+            catch
+            {
+            }
+
+            return true;
+        }
+
+        internal static bool ShouldUpdateAutoStartRegistryPath(
+            string existingValue,
+            string currentExePath,
+            string currentVersion,
+            Func<string, bool> fileExists,
+            Func<string, string> getFileVersion)
+        {
+            if (!IsEligibleAutoStartExecutable(currentExePath))
+            {
+                return false;
+            }
+
+            string registeredExe = ExtractExecutablePath(existingValue);
+            if (string.IsNullOrWhiteSpace(registeredExe))
+            {
+                return false;
+            }
+
+            if (registeredExe.IndexOf("DesktopZen.exe", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+
+            try
+            {
+                string normalizedRegistered = Path.GetFullPath(registeredExe);
+                string normalizedCurrent = Path.GetFullPath(currentExePath.Trim());
+                if (string.Equals(normalizedRegistered, normalizedCurrent, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+            catch
+            {
+                if (string.Equals(registeredExe.Trim(), currentExePath.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+
+            if (fileExists == null || !fileExists(registeredExe))
+            {
+                return true;
+            }
+
+            string registeredVersion = getFileVersion != null ? getFileVersion(registeredExe) : "";
+            if (string.IsNullOrWhiteSpace(registeredVersion))
+            {
+                return true;
+            }
+
+            return UpdateChecker.CompareVersions(currentVersion, registeredVersion) >= 0;
+        }
+
+        private static string GetExecutableFileVersion(string path)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+                {
+                    return "";
+                }
+
+                FileVersionInfo info = FileVersionInfo.GetVersionInfo(path);
+                return info != null ? (info.FileVersion ?? "") : "";
+            }
+            catch
+            {
+                return "";
             }
         }
 

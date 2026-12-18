@@ -764,7 +764,7 @@ namespace GhostDesk
             return value.Trim();
         }
 
-        private static int CompareVersions(string left, string right)
+        internal static int CompareVersions(string left, string right)
         {
             int[] leftParts = ParseVersion(left);
             int[] rightParts = ParseVersion(right);

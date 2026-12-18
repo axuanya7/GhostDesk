@@ -538,6 +538,8 @@ namespace GhostDesk
         private static readonly object BackupLock = new object();
         private static DateTime _lastBackupUtc = DateTime.MinValue;
         private static string _lastBackupContent = null;
+        private static int _loadedDiskConfigVersion;
+        private static bool _downgradeBackupCreated;
 
         public static string BackupDirectory
         {
@@ -552,6 +554,8 @@ namespace GhostDesk
         public static AppConfig Load()
         {
             AppConfig config = null;
+            _loadedDiskConfigVersion = 0;
+            _downgradeBackupCreated = false;
 
             IsFirstRun =
                 !File.Exists(ConfigPath) &&
@@ -584,6 +588,17 @@ namespace GhostDesk
                     using (FileStream stream = File.OpenRead(ConfigPath))
                     {
                         config = serializer.ReadObject(stream) as AppConfig;
+                    }
+
+                    if (config != null)
+                    {
+                        _loadedDiskConfigVersion = config.ConfigVersion.HasValue
+                            ? config.ConfigVersion.Value
+                            : 0;
+                        if (_loadedDiskConfigVersion > AppController.ConfigVersion)
+                        {
+                            TryCreateDowngradeGuardBackup();
+                        }
                     }
                 }
                 catch
@@ -650,6 +665,28 @@ namespace GhostDesk
             {
                 lock (SaveLock)
                 {
+                    if (_loadedDiskConfigVersion > AppController.ConfigVersion &&
+                        File.Exists(ConfigPath))
+                    {
+                        if (!_downgradeBackupCreated)
+                        {
+                            TryCreateDowngradeGuardBackup();
+                        }
+
+                        LastSaveError = new InvalidOperationException(
+                            "检测到更高版本的配置文件（ConfigVersion=" +
+                            _loadedDiskConfigVersion.ToString(CultureInfo.InvariantCulture) +
+                            "），已阻止当前旧版本覆盖以保护分组等新数据。");
+                        return false;
+                    }
+
+                    if (config != null &&
+                        config.ConfigVersion.HasValue &&
+                        config.ConfigVersion.Value < _loadedDiskConfigVersion)
+                    {
+                        config.ConfigVersion = _loadedDiskConfigVersion;
+                    }
+
                     Normalize(config);
                     string dir = Path.GetDirectoryName(ConfigPath);
                     if (!Directory.Exists(dir))
@@ -928,6 +965,34 @@ namespace GhostDesk
             }
         }
 
+        private static void TryCreateDowngradeGuardBackup()
+        {
+            lock (BackupLock)
+            {
+                try
+                {
+                    if (!File.Exists(ConfigPath))
+                    {
+                        return;
+                    }
+
+                    if (!Directory.Exists(BackupDirectory))
+                    {
+                        Directory.CreateDirectory(BackupDirectory);
+                    }
+
+                    string name = "downgrade_guard_" +
+                        DateTime.Now.ToString("yyyyMMdd_HHmmss") +
+                        ".json";
+                    File.Copy(ConfigPath, Path.Combine(BackupDirectory, name), true);
+                    _downgradeBackupCreated = true;
+                }
+                catch
+                {
+                }
+            }
+        }
+
         private static void CreateAutomaticBackup(AppConfig config, string content)
         {
             if (string.IsNullOrEmpty(content))
@@ -1193,7 +1258,7 @@ namespace GhostDesk
                 {
                     if (region != null && region.Items != null)
                     {
-                        score += region.Items.Count;
+                        score += Math.Max(region.Items.Count, region.CountLeafItems());
                     }
                 }
             }
