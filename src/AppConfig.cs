@@ -491,6 +491,11 @@ namespace GhostDesk
         [DataMember]
         public int? GroupHoverOpenDelayMs { get; set; }
 
+        public const int DefaultCustomPinHoldDelayMs = 450;
+
+        [DataMember]
+        public int? CustomPinHoldDelayMs { get; set; }
+
         [DataMember]
         public string Mode { get; set; }
 
@@ -798,6 +803,10 @@ namespace GhostDesk
                         ? Math.Max(0, Math.Min(1500, config.GroupHoverOpenDelayMs.Value))
                         : AppConfig.DefaultGroupHoverOpenDelayMs;
                     sb.AppendLine("  \"GroupHoverOpenDelayMs\": " + groupHoverDelay.ToString(CultureInfo.InvariantCulture) + ",");
+                    int customPinHoldDelay = config.CustomPinHoldDelayMs.HasValue
+                        ? Math.Max(100, Math.Min(2000, config.CustomPinHoldDelayMs.Value))
+                        : AppConfig.DefaultCustomPinHoldDelayMs;
+                    sb.AppendLine("  \"CustomPinHoldDelayMs\": " + customPinHoldDelay.ToString(CultureInfo.InvariantCulture) + ",");
                     sb.AppendLine("  \"Mode\": \"" + Escape(config.Mode) + "\",");
                     sb.AppendLine("  \"Regions\": [");
 
@@ -1387,6 +1396,7 @@ namespace GhostDesk
             config.EnableAutoReplace = true;
             config.CollapseHoverTrigger = AppConfig.CollapseHoverButton;
             config.GroupHoverOpenDelayMs = AppConfig.DefaultGroupHoverOpenDelayMs;
+            config.CustomPinHoldDelayMs = AppConfig.DefaultCustomPinHoldDelayMs;
             config.Mode = AppConfig.ModeRegions;
             config.Regions = new List<RegionConfig>();
 
@@ -1555,6 +1565,7 @@ namespace GhostDesk
             if (!config.GroupHoverOpenDelayMs.HasValue)
             {
                 config.GroupHoverOpenDelayMs = AppConfig.DefaultGroupHoverOpenDelayMs;
+            config.CustomPinHoldDelayMs = AppConfig.DefaultCustomPinHoldDelayMs;
             }
             else if (config.GroupHoverOpenDelayMs.Value < 0)
             {
@@ -1563,6 +1574,18 @@ namespace GhostDesk
             else if (config.GroupHoverOpenDelayMs.Value > 1500)
             {
                 config.GroupHoverOpenDelayMs = 1500;
+            }
+            if (!config.CustomPinHoldDelayMs.HasValue)
+            {
+                config.CustomPinHoldDelayMs = AppConfig.DefaultCustomPinHoldDelayMs;
+            }
+            else if (config.CustomPinHoldDelayMs.Value < 100)
+            {
+                config.CustomPinHoldDelayMs = 100;
+            }
+            else if (config.CustomPinHoldDelayMs.Value > 2000)
+            {
+                config.CustomPinHoldDelayMs = 2000;
             }
             config.Mode = AppConfig.ModeRegions;
             if (config.Regions == null)

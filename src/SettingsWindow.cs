@@ -131,6 +131,8 @@ namespace GhostDesk
         private TextBlock _fadeValue;
         private Slider _groupHoverDelaySlider;
         private TextBlock _groupHoverDelayValue;
+        private Slider _pinHoldDelaySlider;
+        private TextBlock _pinHoldDelayValue;
         private RadioButton _collapseHoverButtonRadio;
         private RadioButton _collapseHoverRowRadio;
         private Border _collapseButtonCard;
@@ -1167,8 +1169,41 @@ namespace GhostDesk
                     GlassTheme.CreateBrush(28, 168, 132, 255),
                     GlassTheme.CreateBrush(64, 186, 156, 255),
                     GlassTheme.CreateBrush(255, 226, 214, 255));
-                matBadge.Margin = new Thickness(0, 2, 0, 2);
+                matBadge.Margin = new Thickness(0, 2, 6, 2);
                 titleRow.Children.Add(matBadge);
+            }
+
+            int pinnedCount = 0;
+            if (region.Items != null)
+            {
+                for (int i = 0; i < region.Items.Count; i++)
+                {
+                    if (region.Items[i] != null && region.Items[i].HasCustomPosition)
+                    {
+                        pinnedCount++;
+                    }
+                }
+            }
+
+            if (region.IsFreeLayout)
+            {
+                Border layoutBadge = CreatePillBadge(
+                    "自由摆放",
+                    GlassTheme.CreateBrush(28, 86, 196, 255),
+                    GlassTheme.CreateBrush(68, 118, 214, 255),
+                    GlassTheme.CreateBrush(255, 196, 234, 255));
+                layoutBadge.Margin = new Thickness(0, 2, 0, 2);
+                titleRow.Children.Add(layoutBadge);
+            }
+            else if (pinnedCount > 0)
+            {
+                Border pinnedBadge = CreatePillBadge(
+                    "已固定 " + pinnedCount.ToString() + " 项",
+                    GlassTheme.CreateBrush(28, 86, 196, 255),
+                    GlassTheme.CreateBrush(68, 118, 214, 255),
+                    GlassTheme.CreateBrush(255, 196, 234, 255));
+                pinnedBadge.Margin = new Thickness(0, 2, 0, 2);
+                titleRow.Children.Add(pinnedBadge);
             }
 
             info.Children.Add(titleRow);
@@ -1893,6 +1928,7 @@ namespace GhostDesk
         {
             StackPanel page = new StackPanel();
 
+            // 卡片 1：自动隐身节奏（双列紧凑）
             Border timingCard = CreateSectionCard(new Thickness(0, 0, 0, 14), new Thickness(18, 16, 18, 18));
             StackPanel timingStack = new StackPanel();
 
@@ -1911,37 +1947,100 @@ namespace GhostDesk
             _hideDelaySlider = CreateSlider(0, 20, Math.Max(0, _config.IdleSeconds), 0.5, 1, 0.5);
             _hideDelayValue = CreateValuePillText(_hideDelaySlider.Value.ToString("0.#") + " 秒");
             _hideDelaySlider.ValueChanged += HideDelay_Changed;
-            timingStack.Children.Add(CreateFullSliderRow(
-                "鼠标移出后隐藏延迟",
-                "光标离开分区边界后等待多久开始隐身（设为 0 秒则在移出瞬间立即淡出）",
-                _hideDelaySlider,
-                _hideDelayValue));
-
-            timingStack.Children.Add(CreateRowDivider());
 
             _fadeSlider = CreateSlider(0.1, 3, Math.Max(0.1, _config.FadeSeconds), 0.1, 0.2, 0.1);
             _fadeValue = CreateValuePillText(_fadeSlider.Value.ToString("0.#") + " 秒");
             _fadeSlider.ValueChanged += Fade_Changed;
-            timingStack.Children.Add(CreateFullSliderRow(
+
+            UniformGrid timingGrid = new UniformGrid();
+            timingGrid.Columns = 2;
+            timingGrid.Children.Add(CreateCompactSliderCard(
+                "鼠标移出后隐藏延迟",
+                "光标离开分区边界后等待多久开始隐身（0 秒为立即淡出）",
+                _hideDelaySlider,
+                _hideDelayValue,
+                new Thickness(0, 0, 7, 0)));
+            timingGrid.Children.Add(CreateCompactSliderCard(
                 "隐身渐隐动画时长",
                 "分区显现与隐身时透明度过渡动画的持续秒数",
                 _fadeSlider,
-                _fadeValue));
+                _fadeValue,
+                new Thickness(7, 0, 0, 0)));
+            timingStack.Children.Add(timingGrid);
 
-            timingStack.Children.Add(CreateRowDivider());
+            timingCard.Child = timingStack;
+            page.Children.Add(timingCard);
+
+            // 卡片 2：图标分组与拖拽手势（双列紧凑 + 恢复默认）
+            Border gestureCard = CreateSectionCard(new Thickness(0, 0, 0, 14), new Thickness(18, 16, 18, 18));
+            StackPanel gestureStack = new StackPanel();
+
+            Grid gestureHeader = new Grid();
+            gestureHeader.Margin = new Thickness(0, 0, 0, 14);
+            gestureHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            gestureHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            StackPanel gestureTitleStack = new StackPanel();
+            gestureTitleStack.Margin = new Thickness(0, 0, 12, 0);
+            TextBlock gestureTitle = GlassTheme.CreateText("图标分组与拖拽手势", 14.5, false);
+            gestureTitle.FontWeight = FontWeights.SemiBold;
+            gestureTitleStack.Children.Add(gestureTitle);
+
+            TextBlock gestureSub = GlassTheme.CreateText(
+                "调节分区内分组方格自动展开与拖动停留固定网格的触发时长，以下调节即时生效",
+                11.5,
+                true);
+            gestureSub.Margin = new Thickness(0, 3, 0, 0);
+            gestureSub.TextWrapping = TextWrapping.Wrap;
+            gestureTitleStack.Children.Add(gestureSub);
+            Grid.SetColumn(gestureTitleStack, 0);
+            gestureHeader.Children.Add(gestureTitleStack);
+
+            Button resetGestureBtn = CreateCompactButton("恢复默认", ButtonKind.Ghost);
+            resetGestureBtn.VerticalAlignment = VerticalAlignment.Center;
+            resetGestureBtn.Click += delegate
+            {
+                if (_groupHoverDelaySlider != null)
+                {
+                    _groupHoverDelaySlider.Value = AppConfig.DefaultGroupHoverOpenDelayMs;
+                }
+                if (_pinHoldDelaySlider != null)
+                {
+                    _pinHoldDelaySlider.Value = AppConfig.DefaultCustomPinHoldDelayMs;
+                }
+            };
+            Grid.SetColumn(resetGestureBtn, 1);
+            gestureHeader.Children.Add(resetGestureBtn);
+            gestureStack.Children.Add(gestureHeader);
 
             int groupHoverDelay = _config.GroupHoverOpenDelayMs ?? AppConfig.DefaultGroupHoverOpenDelayMs;
             _groupHoverDelaySlider = CreateSlider(0, 1500, groupHoverDelay, 20, 100, 20);
             _groupHoverDelayValue = CreateValuePillText(FormatGroupHoverDelay(groupHoverDelay));
             _groupHoverDelaySlider.ValueChanged += GroupHoverDelay_Changed;
-            timingStack.Children.Add(CreateFullSliderRow(
-                "分组悬停展开延迟",
-                "鼠标停留在分区内图标分组上多久后自动展开（调大更便于直接拖动分组）",
-                _groupHoverDelaySlider,
-                _groupHoverDelayValue));
 
-            timingCard.Child = timingStack;
-            page.Children.Add(timingCard);
+            int pinHoldDelay = _config.CustomPinHoldDelayMs ?? AppConfig.DefaultCustomPinHoldDelayMs;
+            _pinHoldDelaySlider = CreateSlider(100, 2000, pinHoldDelay, 50, 150, 50);
+            _pinHoldDelayValue = CreateValuePillText(FormatPinHoldDelay(pinHoldDelay));
+            _pinHoldDelaySlider.ValueChanged += PinHoldDelay_Changed;
+
+            UniformGrid gestureGrid = new UniformGrid();
+            gestureGrid.Columns = 2;
+            gestureGrid.Children.Add(CreateCompactSliderCard(
+                "分组悬停展开延迟",
+                "鼠标悬停在分组方格上多久后自动展开（调大更便于直接拖动分组）",
+                _groupHoverDelaySlider,
+                _groupHoverDelayValue,
+                new Thickness(0, 0, 7, 0)));
+            gestureGrid.Children.Add(CreateCompactSliderCard(
+                "拖动停留固定延迟",
+                "自动排序模式下拖住图标停住多久后固定到当前网格（越小越快固定）",
+                _pinHoldDelaySlider,
+                _pinHoldDelayValue,
+                new Thickness(7, 0, 0, 0)));
+            gestureStack.Children.Add(gestureGrid);
+
+            gestureCard.Child = gestureStack;
+            page.Children.Add(gestureCard);
 
             // 收起后临时展开触发范围卡片
             Border hoverCard = CreateSectionCard(new Thickness(0, 0, 0, 14), new Thickness(18, 16, 18, 18));
@@ -3579,6 +3678,66 @@ namespace GhostDesk
             return row;
         }
 
+        private static Border CreateCompactSliderCard(
+            string title,
+            string description,
+            Slider slider,
+            TextBlock valueText,
+            Thickness margin)
+        {
+            Border card = new Border();
+            card.Margin = margin;
+            card.Padding = new Thickness(14, 12, 14, 12);
+            card.CornerRadius = new CornerRadius(10);
+            card.Background = CardInsetBrush;
+            card.BorderBrush = SettingsBorderBrush;
+            card.BorderThickness = new Thickness(1);
+
+            StackPanel wrap = new StackPanel();
+
+            Grid top = new Grid();
+            top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            TextBlock heading = GlassTheme.CreateText(title, 13, false);
+            heading.FontWeight = FontWeights.SemiBold;
+            heading.VerticalAlignment = VerticalAlignment.Center;
+            heading.Margin = new Thickness(0, 0, 8, 0);
+            Grid.SetColumn(heading, 0);
+            top.Children.Add(heading);
+
+            Border pill = new Border();
+            pill.Padding = new Thickness(9, 2, 9, 2);
+            pill.CornerRadius = new CornerRadius(7);
+            pill.Background = AccentSoftBrush;
+            pill.BorderBrush = AccentBorderBrush;
+            pill.BorderThickness = new Thickness(1);
+            pill.VerticalAlignment = VerticalAlignment.Center;
+            pill.MinWidth = 68;
+            pill.Child = valueText;
+            Grid.SetColumn(pill, 1);
+            top.Children.Add(pill);
+
+            wrap.Children.Add(top);
+
+            slider.Width = double.NaN;
+            slider.HorizontalAlignment = HorizontalAlignment.Stretch;
+            slider.Margin = new Thickness(0, 10, 0, 0);
+            wrap.Children.Add(slider);
+
+            if (!string.IsNullOrEmpty(description))
+            {
+                TextBlock sub = GlassTheme.CreateText(description, 11, true);
+                sub.Margin = new Thickness(0, 7, 0, 0);
+                sub.Opacity = 0.82;
+                sub.TextWrapping = TextWrapping.Wrap;
+                wrap.Children.Add(sub);
+            }
+
+            card.Child = wrap;
+            return card;
+        }
+
         private static StackPanel CreateFullSliderRow(
             string title,
             string description,
@@ -4619,6 +4778,37 @@ namespace GhostDesk
             if (_desktop != null)
             {
                 _desktop.ApplyGroupHoverOpenDelay();
+            }
+            ConfigStore.Save(_config);
+        }
+
+        private static string FormatPinHoldDelay(int delayMs)
+        {
+            return delayMs.ToString() + " 毫秒";
+        }
+
+        private void PinHoldDelay_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+        {
+            if (_pinHoldDelayValue == null)
+            {
+                return;
+            }
+
+            int delayMs = (int)Math.Round(e.NewValue / 50.0) * 50;
+            if (delayMs < 100)
+            {
+                delayMs = 100;
+            }
+            else if (delayMs > 2000)
+            {
+                delayMs = 2000;
+            }
+
+            _config.CustomPinHoldDelayMs = delayMs;
+            _pinHoldDelayValue.Text = FormatPinHoldDelay(delayMs);
+            if (_desktop != null)
+            {
+                _desktop.ApplyCustomPinHoldDelay();
             }
             ConfigStore.Save(_config);
         }

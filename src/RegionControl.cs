@@ -173,7 +173,7 @@ namespace GhostDesk
         private const double DropSettleDurationMs = 150.0;
         private const double PlaceholderGlideDurationMs = 95.0;
         private const double MergeTargetInset = 17.0;
-        private const int CustomPinHoldDelayMs = 450;
+        private int _customPinHoldDelayMs = AppConfig.DefaultCustomPinHoldDelayMs;
         private const double CustomPinHoldMoveTolerance = 7.0;
         private const double CustomPinArmedBreakDistance = 18.0;
 
@@ -452,6 +452,24 @@ namespace GhostDesk
             if (_groupHoverOpenTimer != null)
             {
                 _groupHoverOpenTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(15, _groupHoverOpenDelayMs));
+            }
+        }
+
+        public void SetCustomPinHoldDelayMs(int delayMs)
+        {
+            if (delayMs < 100)
+            {
+                delayMs = 100;
+            }
+            else if (delayMs > 2000)
+            {
+                delayMs = 2000;
+            }
+
+            _customPinHoldDelayMs = delayMs;
+            if (_pinHoldTimer != null)
+            {
+                _pinHoldTimer.Interval = TimeSpan.FromMilliseconds(_customPinHoldDelayMs);
             }
         }
 
@@ -3573,12 +3591,13 @@ namespace GhostDesk
             if (_pinHoldTimer == null)
             {
                 _pinHoldTimer = new DispatcherTimer();
-                _pinHoldTimer.Interval = TimeSpan.FromMilliseconds(CustomPinHoldDelayMs);
+                _pinHoldTimer.Interval = TimeSpan.FromMilliseconds(_customPinHoldDelayMs);
                 _pinHoldTimer.Tick += PinHoldTimer_Tick;
             }
             else
             {
                 _pinHoldTimer.Stop();
+                _pinHoldTimer.Interval = TimeSpan.FromMilliseconds(_customPinHoldDelayMs);
             }
 
             _pinHoldTimer.Start();

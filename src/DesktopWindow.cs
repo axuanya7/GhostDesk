@@ -179,6 +179,7 @@ namespace GhostDesk
             control.SetMaterialEditor(OpenMaterialEditor);
             control.SetItemRenamedCallback(HandleItemPathRenamed);
             control.SetGroupHoverOpenDelayMs(_config.GroupHoverOpenDelayMs ?? AppConfig.DefaultGroupHoverOpenDelayMs);
+            control.SetCustomPinHoldDelayMs(_config.CustomPinHoldDelayMs ?? AppConfig.DefaultCustomPinHoldDelayMs);
             control.ApplyMaterial(_config);
             control.InteractionChanged += RegionInteractionChanged;
             _regions.Add(control);
@@ -300,6 +301,15 @@ namespace GhostDesk
             foreach (RegionControl region in _regions)
             {
                 region.SetGroupHoverOpenDelayMs(delayMs);
+            }
+        }
+
+        public void ApplyCustomPinHoldDelay()
+        {
+            int delayMs = _config.CustomPinHoldDelayMs ?? AppConfig.DefaultCustomPinHoldDelayMs;
+            foreach (RegionControl region in _regions)
+            {
+                region.SetCustomPinHoldDelayMs(delayMs);
             }
         }
 
