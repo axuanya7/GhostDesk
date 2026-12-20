@@ -334,9 +334,9 @@ namespace GhostDesk
 
             Button notes = CreateIconActionButton(
                 CreateNotesIcon(),
-                "收纳说明",
-                "了解收纳、删除与放回的安全机制",
-                ShowNotes);
+                "使用说明",
+                "查看自定义图标位置、图标分组与快捷操作等使用说明",
+                ShowUsageGuide);
             notes.Margin = new Thickness(0, 0, 10, 0);
             headerActions.Children.Add(notes);
 
@@ -5299,6 +5299,35 @@ namespace GhostDesk
             {
                 return null;
             }
+        }
+
+        private void ShowUsageGuide()
+        {
+            List<string> sections = new List<string>();
+            sections.Add("【自定义图标位置与自动排序】");
+            sections.Add("• 自动排序：正常快速拖动图标可交换或调整顺序，其余未固定图标会自动顺排。");
+            sections.Add("• 拖动停留固定：在自动排序模式下，拖住图标停留片刻出现「松手固定」蓝框后松手，即可将图标严格对齐网格固定到当前位置（可在「隐身与交互」中调节停留触发延迟）。");
+            sections.Add("• 自由摆放与整理：已固定图标右上角带青蓝角标点，可随拖随放；右键单个图标可「固定 / 取消固定位置」，右键分区 →「图标排列」可切换自由摆放或一键整理恢复自动排序。");
+
+            sections.Add("【分区内图标二次分类分组】");
+            sections.Add("• 拖拽合并：将图标拖到另一图标或分组中心高亮处松手，即可合并成四宫格分组方格（也可右键新建或移入分组）。");
+            sections.Add("• 悬停展开与拖出：鼠标悬停或点击分组可在原地展开玻璃弹窗（悬停延迟可在「隐身与交互」调节），鼠标移开即刻收起；拖出弹窗外可还原到分区，仅剩 1 项时自动拆组为普通图标。");
+            sections.Add("• 移动与改名：展开后按住弹窗顶部标题栏可直接拖动移动整个分组方格；单击标题或 ✎ 按钮即可原地重命名。");
+
+            sections.Add("【分区贴边、材质与隐身】");
+            sections.Add("• 双击分区标题可重命名；拖到屏幕四边可自动贴靠收起，右键分区可自定义独立材质或固定贴边方向。");
+            sections.Add("• 双击右下角托盘图标可随时切换「常驻显示」与「自动隐身」模式。");
+
+            sections.Add("【一键启动与定时任务】");
+            sections.Add("• 右键图标 →「加入一键启动」后，可点分区标题栏闪电按钮按设定间隔集中启动；「定时启动」支持一次性、每日、每周及间隔任务。");
+            sections.Add("• 文件收纳与防误删安全机制详情，请查看「关于软件 → 收纳安全说明」。");
+
+            InfoWindow window = new InfoWindow(
+                "GhostDesk 使用说明",
+                "常用手势、二次分组与快捷操作汇总（按 Esc 或点击「知道了」关闭）",
+                sections);
+            window.Owner = this;
+            window.ShowDialog();
         }
 
         private void ShowNotes()

@@ -14,8 +14,8 @@ namespace GhostDesk
         public InfoWindow(string title, string subtitle, IList<string> sections)
         {
             Title = title;
-            Width = 560;
-            MaxHeight = 640;
+            Width = 600;
+            MaxHeight = 660;
             SizeToContent = SizeToContent.Height;
             MinWidth = 420;
             WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -55,6 +55,7 @@ namespace GhostDesk
             StackPanel body = new StackPanel();
             if (sections != null)
             {
+                bool isFirst = true;
                 foreach (string section in sections)
                 {
                     if (string.IsNullOrEmpty(section))
@@ -62,10 +63,21 @@ namespace GhostDesk
                         continue;
                     }
 
-                    TextBlock line = GlassTheme.CreateText(section, 13, false);
+                    bool isHeader = section.StartsWith("【", StringComparison.Ordinal);
+                    TextBlock line = GlassTheme.CreateText(section, isHeader ? 13.5 : 12.5, false);
                     line.TextWrapping = TextWrapping.Wrap;
-                    line.Margin = new Thickness(0, 0, 0, 10);
+                    if (isHeader)
+                    {
+                        line.FontWeight = FontWeights.SemiBold;
+                        line.Foreground = GlassTheme.CreateBrush(255, 139, 226, 255);
+                        line.Margin = new Thickness(0, isFirst ? 0 : 8, 0, 5);
+                    }
+                    else
+                    {
+                        line.Margin = new Thickness(0, 0, 0, 7);
+                    }
                     body.Children.Add(line);
+                    isFirst = false;
                 }
             }
 
