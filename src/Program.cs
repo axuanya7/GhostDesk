@@ -30,7 +30,7 @@ namespace GhostDesk
         private ScheduledTaskRunner _scheduledTaskRunner;
 
         /// <summary>当前配置文件结构版本。旧版本升级时靠它触发一次性迁移。</summary>
-        internal const int ConfigVersion = 3;
+        internal const int ConfigVersion = 4;
 
         public DesktopWindow Desktop
         {

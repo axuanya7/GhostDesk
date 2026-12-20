@@ -41,7 +41,32 @@ namespace GhostDesk
         public bool? HiddenBeforeGhostDesk { get; set; }
 
         [DataMember]
+        public double? CustomX { get; set; }
+
+        [DataMember]
+        public double? CustomY { get; set; }
+
+        [DataMember]
         public List<DesktopItem> Children { get; set; }
+
+        public bool HasCustomPosition
+        {
+            get
+            {
+                return CustomX.HasValue &&
+                    CustomY.HasValue &&
+                    !double.IsNaN(CustomX.Value) &&
+                    !double.IsInfinity(CustomX.Value) &&
+                    !double.IsNaN(CustomY.Value) &&
+                    !double.IsInfinity(CustomY.Value);
+            }
+        }
+
+        public void ClearCustomPosition()
+        {
+            CustomX = null;
+            CustomY = null;
+        }
 
         public bool IsGroup
         {
@@ -169,6 +194,9 @@ namespace GhostDesk
         /// <summary>该分区永不自动贴边，可以自由摆放。</summary>
         public const string DockAnchorFree = "free";
 
+        public const string LayoutAuto = "auto";
+        public const string LayoutFree = "free";
+
         [DataMember]
         public string Id { get; set; }
 
@@ -228,7 +256,15 @@ namespace GhostDesk
         public string ShowExtensions { get; set; }
 
         [DataMember]
+        public string IconLayoutMode { get; set; }
+
+        [DataMember]
         public List<DesktopItem> Items { get; set; }
+
+        public bool IsFreeLayout
+        {
+            get { return string.Equals(IconLayoutMode, LayoutFree, StringComparison.OrdinalIgnoreCase); }
+        }
 
         [DataMember]
         public List<DesktopItem> LaunchItems { get; set; }
@@ -787,6 +823,7 @@ namespace GhostDesk
                         sb.AppendLine("      \"MaterialShadow\": " + FormatNullableInt(region.MaterialShadow) + ",");
                         sb.AppendLine("      \"DockOrder\": " + region.DockOrder.ToString(CultureInfo.InvariantCulture) + ",");
                         sb.AppendLine("      \"ShowExtensions\": \"" + Escape(region.ShowExtensions) + "\",");
+                        sb.AppendLine("      \"IconLayoutMode\": \"" + Escape(NormalizeIconLayoutMode(region.IconLayoutMode)) + "\",");
                         sb.AppendLine("      \"Items\": [");
 
                         DesktopItem[] itemsSnapshot = region.Items.ToArray();
@@ -850,6 +887,11 @@ namespace GhostDesk
             sb.Append("\"ExternalReference\": " + (item.ExternalReference ? "true" : "false") + ", ");
             sb.Append("\"HiddenByGhostDesk\": " + (item.HiddenByGhostDesk ? "true" : "false") + ", ");
             sb.Append("\"HiddenBeforeGhostDesk\": " + FormatNullableBool(item.HiddenBeforeGhostDesk));
+            if (item.HasCustomPosition)
+            {
+                sb.Append(", \"CustomX\": " + Inv(item.CustomX.Value));
+                sb.Append(", \"CustomY\": " + Inv(item.CustomY.Value));
+            }
             if (item.IsGroup)
             {
                 DesktopItem[] children = item.Children != null
@@ -1586,6 +1628,7 @@ namespace GhostDesk
                         "false",
                         StringComparison.OrdinalIgnoreCase) ? "false" : "true";
                 }
+                region.IconLayoutMode = NormalizeIconLayoutMode(region.IconLayoutMode);
                 if (region.Items == null)
                 {
                     region.Items = new List<DesktopItem>();
@@ -1642,6 +1685,18 @@ namespace GhostDesk
                 configurationMigrated = true;
             }
 
+            if (item.HasCustomPosition)
+            {
+                double x = Math.Max(0.0, item.CustomX.Value);
+                double y = Math.Max(0.0, item.CustomY.Value);
+                item.CustomX = Math.Round(x, 1);
+                item.CustomY = Math.Round(y, 1);
+            }
+            else if (item.CustomX.HasValue || item.CustomY.HasValue)
+            {
+                item.ClearCustomPosition();
+            }
+
             if (!item.IsGroup)
             {
                 return;
@@ -1678,6 +1733,7 @@ namespace GhostDesk
                             {
                                 if (grandChild != null && !grandChild.IsGroup)
                                 {
+                                    grandChild.ClearCustomPosition();
                                     NormalizeDesktopItem(grandChild, ref configurationMigrated);
                                     normalizedChildren.Add(grandChild);
                                 }
@@ -1687,6 +1743,7 @@ namespace GhostDesk
                         continue;
                     }
 
+                    child.ClearCustomPosition();
                     NormalizeDesktopItem(child, ref configurationMigrated);
                     normalizedChildren.Add(child);
                 }
@@ -2081,6 +2138,20 @@ namespace GhostDesk
             }
 
             return "";
+        }
+
+        /// <summary>图标排列模式：auto（自动排序，支持拖动停留固定）或 free（自由摆放）。</summary>
+        internal static string NormalizeIconLayoutMode(string mode)
+        {
+            if (string.Equals(
+                    (mode ?? "").Trim(),
+                    RegionConfig.LayoutFree,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return RegionConfig.LayoutFree;
+            }
+
+            return RegionConfig.LayoutAuto;
         }
 
         /// <summary>材质预设允许 glass / frosted / solid，其它值一律视为空（跟随全局）。</summary>

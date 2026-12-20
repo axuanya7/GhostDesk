@@ -34,7 +34,7 @@ namespace GhostDesk
         private readonly Func<DesktopItem, bool> _synchronizeVisibilityCallback;
         private readonly StorageManifest _manifest;
 
-        private WrapPanel _itemsHost;
+        private RegionItemsPanel _itemsHost;
         private ScrollViewer _itemsScroll;
         private Grid _shellGrid;
         private Border _surfaceBorder;
@@ -151,8 +151,17 @@ namespace GhostDesk
         private bool _reorderFrameQueued;
         private TimeSpan? _lastReorderRenderingTime;
         private List<DesktopItemControl> _dragPreviewOrder;
+        private List<DesktopItemControl> _dragAutoFlowControls;
+        private List<Rect> _dragAutoFlowSlotRects;
         private List<Rect> _dragSlotRects;
         private DesktopItemControl _mergeTargetControl;
+        private DispatcherTimer _pinHoldTimer;
+        private Point _pinHoldAnchorScreen;
+        private Point _pinDropHostCellPos;
+        private bool _pinDropArmed;
+        private bool _pinDropByHold;
+        private Border _pinTargetVisual;
+        private TextBlock _pinTargetBadgeText;
         private GroupFolderWindow _openGroupWindow;
         private DispatcherTimer _groupHoverOpenTimer;
         private DesktopItemControl _pendingHoverGroupControl;
@@ -164,6 +173,9 @@ namespace GhostDesk
         private const double DropSettleDurationMs = 150.0;
         private const double PlaceholderGlideDurationMs = 95.0;
         private const double MergeTargetInset = 17.0;
+        private const int CustomPinHoldDelayMs = 450;
+        private const double CustomPinHoldMoveTolerance = 7.0;
+        private const double CustomPinArmedBreakDistance = 18.0;
 
         internal enum DragSlotActionKind
         {
@@ -964,8 +976,7 @@ namespace GhostDesk
             Grid.SetColumnSpan(scroll, 2);
             _itemsScroll = scroll;
 
-            _itemsHost = new WrapPanel();
-            _itemsHost.Orientation = Orientation.Horizontal;
+            _itemsHost = new RegionItemsPanel(_model);
             _itemsHost.Margin = new Thickness(2);
             _itemsHost.Focusable = false;
             _itemsHost.FocusVisualStyle = null;
@@ -1092,6 +1103,36 @@ namespace GhostDesk
             AddDockAnchorOption(dock, "固定在右边", RegionConfig.DockRight);
             menu.Items.Add(dock);
             menu.Opened += delegate { RefreshDockAnchorChecks(dock); };
+
+            MenuItem layout = new MenuItem { Header = "图标排列" };
+            MenuItem layoutAuto = new MenuItem
+            {
+                Header = "自动排序（拖动停留可固定）",
+                IsCheckable = true
+            };
+            layoutAuto.Click += delegate { SetIconLayoutMode(RegionConfig.LayoutAuto); };
+            layout.Items.Add(layoutAuto);
+
+            MenuItem layoutFree = new MenuItem
+            {
+                Header = "自由摆放（随拖随放）",
+                IsCheckable = true
+            };
+            layoutFree.Click += delegate { SetIconLayoutMode(RegionConfig.LayoutFree); };
+            layout.Items.Add(layoutFree);
+
+            layout.Items.Add(new Separator());
+
+            MenuItem tidyAuto = new MenuItem { Header = "一键整理（全部恢复自动排序）" };
+            tidyAuto.Click += delegate { TidyAutoSortItems(); };
+            layout.Items.Add(tidyAuto);
+            menu.Items.Add(layout);
+            menu.Opened += delegate
+            {
+                bool free = _model.IsFreeLayout;
+                layoutAuto.IsChecked = !free;
+                layoutFree.IsChecked = free;
+            };
 
             menu.Items.Add(new Separator());
 
@@ -2539,21 +2580,37 @@ namespace GhostDesk
                 return;
             }
 
-            if (_dragPreviewOrder == null)
-            {
-                _dragPreviewOrder = new List<DesktopItemControl>(_itemsHost.Children.Count);
-                foreach (DesktopItemControl item in _itemsHost.Children)
-                {
-                    _dragPreviewOrder.Add(item);
-                }
-            }
-
             if (_dragSlotRects == null || _dragSlotRects.Count != _itemsHost.Children.Count)
             {
                 _dragSlotRects = CaptureDragSlotRects();
             }
 
+            DesktopItemControl mergeTarget = FindMergeTargetControl(point, dragged);
+            if (mergeTarget != null)
+            {
+                SetMergeTargetControl(mergeTarget);
+                return;
+            }
+
+            SetMergeTargetControl(null);
+
+            if (IsFreeDragModeFor(dragged) || _pinDropArmed)
+            {
+                return;
+            }
+
+            EnsureAutoFlowDragState();
+            if (_dragPreviewOrder == null || _dragAutoFlowSlotRects == null)
+            {
+                return;
+            }
+
             int currentIndex = _dragPreviewOrder.IndexOf(dragged);
+            if (currentIndex < 0 || _dragPreviewOrder.Count != _dragAutoFlowSlotRects.Count)
+            {
+                return;
+            }
+
             bool draggedIsGroup = dragged.Model != null && dragged.Model.IsGroup;
             bool[] occupied = new bool[_dragPreviewOrder.Count];
             for (int i = 0; i < _dragPreviewOrder.Count; i++)
@@ -2562,25 +2619,11 @@ namespace GhostDesk
             }
 
             DragSlotDecision decision = FindDragSlotAction(
-                _dragSlotRects,
+                _dragAutoFlowSlotRects,
                 occupied,
                 point,
                 currentIndex,
                 draggedIsGroup);
-
-            if (decision.Action == DragSlotActionKind.Merge &&
-                decision.TargetSlot >= 0 &&
-                decision.TargetSlot < _dragPreviewOrder.Count)
-            {
-                DesktopItemControl targetControl = _dragPreviewOrder[decision.TargetSlot];
-                if (targetControl != null && !ReferenceEquals(targetControl, dragged))
-                {
-                    SetMergeTargetControl(targetControl);
-                    return;
-                }
-            }
-
-            SetMergeTargetControl(null);
 
             int targetIndex = decision.TargetSlot;
             if (targetIndex < 0)
@@ -2608,21 +2651,102 @@ namespace GhostDesk
             for (int previewIndex = 0; previewIndex < nextOrder.Count; previewIndex++)
             {
                 DesktopItemControl item = nextOrder[previewIndex];
-                int anchorIndex = _itemsHost.Children.IndexOf(item);
+                int anchorIndex = _dragAutoFlowControls.IndexOf(item);
                 if (anchorIndex < 0 ||
-                    anchorIndex >= _dragSlotRects.Count ||
-                    previewIndex >= _dragSlotRects.Count)
+                    anchorIndex >= _dragAutoFlowSlotRects.Count ||
+                    previewIndex >= _dragAutoFlowSlotRects.Count)
                 {
                     continue;
                 }
 
-                double dx = _dragSlotRects[previewIndex].X - _dragSlotRects[anchorIndex].X;
-                double dy = _dragSlotRects[previewIndex].Y - _dragSlotRects[anchorIndex].Y;
+                double dx = _dragAutoFlowSlotRects[previewIndex].X - _dragAutoFlowSlotRects[anchorIndex].X;
+                double dy = _dragAutoFlowSlotRects[previewIndex].Y - _dragAutoFlowSlotRects[anchorIndex].Y;
                 double duration = ReferenceEquals(item, dragged)
                     ? PlaceholderGlideDurationMs
                     : ReorderSlideDurationMs;
                 MoveIconToOffset(item, dx, dy, duration);
             }
+        }
+
+        private DesktopItemControl FindMergeTargetControl(Point point, DesktopItemControl dragged)
+        {
+            if (dragged == null ||
+                (dragged.Model != null && dragged.Model.IsGroup) ||
+                _dragSlotRects == null ||
+                _dragSlotRects.Count != _itemsHost.Children.Count)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < _itemsHost.Children.Count; i++)
+            {
+                DesktopItemControl candidate = _itemsHost.Children[i] as DesktopItemControl;
+                if (candidate == null || ReferenceEquals(candidate, dragged))
+                {
+                    continue;
+                }
+
+                Rect slot = _dragSlotRects[i];
+                double insetX = Math.Min(MergeTargetInset, Math.Max(4.0, (slot.Width - 24.0) * 0.5));
+                double insetY = Math.Min(MergeTargetInset, Math.Max(4.0, (slot.Height - 24.0) * 0.5));
+                Rect mergeCore = new Rect(
+                    slot.X + insetX,
+                    slot.Y + insetY,
+                    Math.Max(24.0, slot.Width - insetX * 2.0),
+                    Math.Max(24.0, slot.Height - insetY * 2.0));
+                if (mergeCore.Contains(point))
+                {
+                    return candidate;
+                }
+            }
+
+            return null;
+        }
+
+        private void EnsureAutoFlowDragState()
+        {
+            if (_dragAutoFlowControls != null &&
+                _dragAutoFlowSlotRects != null &&
+                _dragPreviewOrder != null)
+            {
+                return;
+            }
+
+            if (_dragSlotRects == null || _dragSlotRects.Count != _itemsHost.Children.Count)
+            {
+                _dragSlotRects = CaptureDragSlotRects();
+            }
+
+            _dragAutoFlowControls = new List<DesktopItemControl>(_itemsHost.Children.Count);
+            _dragAutoFlowSlotRects = new List<Rect>(_itemsHost.Children.Count);
+            for (int i = 0; i < _itemsHost.Children.Count; i++)
+            {
+                DesktopItemControl item = _itemsHost.Children[i] as DesktopItemControl;
+                if (item == null || (item.Model != null && item.Model.HasCustomPosition))
+                {
+                    continue;
+                }
+
+                _dragAutoFlowControls.Add(item);
+                if (i < _dragSlotRects.Count)
+                {
+                    _dragAutoFlowSlotRects.Add(_dragSlotRects[i]);
+                }
+            }
+
+            _dragPreviewOrder = new List<DesktopItemControl>(_dragAutoFlowControls);
+        }
+
+        private bool IsFreeDragModeFor(DesktopItemControl dragged)
+        {
+            if (_model != null && _model.IsFreeLayout)
+            {
+                return true;
+            }
+
+            return dragged != null &&
+                dragged.Model != null &&
+                dragged.Model.HasCustomPosition;
         }
 
         private List<Rect> CaptureDragSlotRects()
@@ -3044,60 +3168,109 @@ namespace GhostDesk
 
         private void CommitVisualOrder(List<DesktopItemControl> previewOrder)
         {
-            if (previewOrder == null || previewOrder.Count != _itemsHost.Children.Count)
+            if (previewOrder == null)
             {
                 CommitVisualOrder();
                 return;
             }
 
-            List<DesktopItem> orderedItems = new List<DesktopItem>(previewOrder.Count);
-            for (int index = 0; index < previewOrder.Count; index++)
+            if (previewOrder.Count == _itemsHost.Children.Count)
             {
-                DesktopItemControl control = previewOrder[index];
-                if (control == null || !_itemsHost.Children.Contains(control))
+                List<DesktopItem> orderedItems = new List<DesktopItem>(previewOrder.Count);
+                for (int index = 0; index < previewOrder.Count; index++)
                 {
-                    CommitVisualOrder();
+                    DesktopItemControl control = previewOrder[index];
+                    if (control == null || !_itemsHost.Children.Contains(control))
+                    {
+                        CommitVisualOrder();
+                        return;
+                    }
+
+                    orderedItems.Add(control.Model);
+                }
+
+                _itemsHost.Children.Clear();
+                foreach (DesktopItemControl control in previewOrder)
+                {
+                    ClearItemMotion(control);
+                    _itemsHost.Children.Add(control);
+                }
+
+                _itemTargetOffsets.Clear();
+                _itemOffsetMotions.Clear();
+
+                bool changed = false;
+                if (orderedItems.Count == _model.Items.Count)
+                {
+                    for (int index = 0; index < orderedItems.Count; index++)
+                    {
+                        if (!ReferenceEquals(orderedItems[index], _model.Items[index]))
+                        {
+                            changed = true;
+                            break;
+                        }
+                    }
+                }
+                else
+                {
+                    changed = true;
+                }
+
+                if (!changed)
+                {
                     return;
                 }
 
-                orderedItems.Add(control.Model);
-            }
-
-            _itemsHost.Children.Clear();
-            foreach (DesktopItemControl control in previewOrder)
-            {
-                ClearItemMotion(control);
-                _itemsHost.Children.Add(control);
-            }
-
-            _itemTargetOffsets.Clear();
-            _itemOffsetMotions.Clear();
-
-            bool changed = false;
-            if (orderedItems.Count == _model.Items.Count)
-            {
-                for (int index = 0; index < orderedItems.Count; index++)
-                {
-                    if (!ReferenceEquals(orderedItems[index], _model.Items[index]))
-                    {
-                        changed = true;
-                        break;
-                    }
-                }
-            }
-            else
-            {
-                changed = true;
-            }
-
-            if (!changed)
-            {
+                _model.Items.Clear();
+                _model.Items.AddRange(orderedItems);
+                NotifyChanged();
                 return;
             }
 
-            _model.Items.Clear();
-            _model.Items.AddRange(orderedItems);
-            NotifyChanged();
+            // 混合模式（部分图标已自定义固定位置）：只重排未固定的自动排序项
+            List<DesktopItem> autoOrdered = new List<DesktopItem>(previewOrder.Count);
+            foreach (DesktopItemControl control in previewOrder)
+            {
+                if (control != null && control.Model != null)
+                {
+                    autoOrdered.Add(control.Model);
+                }
+            }
+
+            int autoCursor = 0;
+            bool hybridChanged = false;
+            List<DesktopItem> merged = new List<DesktopItem>(_model.Items.Count);
+            for (int i = 0; i < _model.Items.Count; i++)
+            {
+                DesktopItem existing = _model.Items[i];
+                if (existing != null && existing.HasCustomPosition)
+                {
+                    merged.Add(existing);
+                }
+                else if (autoCursor < autoOrdered.Count)
+                {
+                    DesktopItem replacement = autoOrdered[autoCursor++];
+                    if (!ReferenceEquals(existing, replacement))
+                    {
+                        hybridChanged = true;
+                    }
+                    merged.Add(replacement);
+                }
+            }
+
+            while (autoCursor < autoOrdered.Count)
+            {
+                merged.Add(autoOrdered[autoCursor++]);
+                hybridChanged = true;
+            }
+
+            if (hybridChanged)
+            {
+                _model.Items.Clear();
+                _model.Items.AddRange(merged);
+                RefreshItems();
+                NotifyChanged();
+            }
         }
 
         internal void RemoveItemForRegionMove(DesktopItem item)
@@ -3120,6 +3293,7 @@ namespace GhostDesk
 
             if (item.IsGroup)
             {
+                item.ClearCustomPosition();
                 _model.Items.Add(item);
                 RefreshItems();
                 NotifyChanged();
@@ -3140,6 +3314,7 @@ namespace GhostDesk
                 }
             }
 
+            item.ClearCustomPosition();
             _model.Items.Add(item);
             RefreshItems();
             NotifyChanged();
@@ -3184,14 +3359,23 @@ namespace GhostDesk
 
             CancelPendingGroupHover();
             CloseOpenGroupWindow();
+            StopPinHoldTimer();
+            _pinDropArmed = false;
+            _pinDropByHold = false;
+            HidePinTargetVisual();
 
             ClearAllItemMotions();
             _dragSlotRects = CaptureDragSlotRects();
+            _dragAutoFlowControls = null;
+            _dragAutoFlowSlotRects = null;
+            _dragPreviewOrder = null;
+            EnsureAutoFlowDragState();
 
             Point sourceTopLeft = source.TranslatePoint(new Point(0, 0), _dragLayer);
             _internalDragGrabOffset = new Point(
                 layerPoint.X - sourceTopLeft.X,
                 layerPoint.Y - sourceTopLeft.Y);
+            _pinHoldAnchorScreen = GetCursorScreenPoint();
             _internalDragActive = true;
             _oleFallbackPending = false;
             _oleTransferQueued = false;
@@ -3201,11 +3385,6 @@ namespace GhostDesk
             _internalDragSession++;
             _internalDragItem = source;
             _internalDragMouseCaptured = false;
-            _dragPreviewOrder = new List<DesktopItemControl>(_itemsHost.Children.Count);
-            foreach (DesktopItemControl item in _itemsHost.Children)
-            {
-                _dragPreviewOrder.Add(item);
-            }
 
             source.ReleaseMouseCaptureForDrag();
             AttachInternalDragInputHandlers();
@@ -3321,11 +3500,230 @@ namespace GhostDesk
 
             if (ContainsScreenPoint(screenPoint, InternalDragExitMargin))
             {
-                QueueReorderPreview(GetInternalDragHitPoint(screenPoint));
+                Point hitPoint = GetInternalDragHitPoint(screenPoint);
+                if (IsFreeDragModeFor(_internalDragItem))
+                {
+                    StopPinHoldTimer();
+                    DesktopItemControl mergeTarget = FindMergeTargetControl(hitPoint, _internalDragItem);
+                    if (mergeTarget != null)
+                    {
+                        SetMergeTargetControl(mergeTarget);
+                        _pinDropArmed = false;
+                        _pinDropByHold = false;
+                        HidePinTargetVisual();
+                    }
+                    else
+                    {
+                        SetMergeTargetControl(null);
+                        _pinDropArmed = true;
+                        _pinDropByHold = false;
+                        _pinDropHostCellPos = ComputePinCellForScreenPoint(screenPoint);
+                        ShowOrMovePinTargetVisual(_pinDropHostCellPos, false);
+                    }
+                    return;
+                }
+
+                if (_pinDropArmed)
+                {
+                    double movedFromArmed = Math.Sqrt(
+                        Math.Pow(screenPoint.X - _pinHoldAnchorScreen.X, 2) +
+                        Math.Pow(screenPoint.Y - _pinHoldAnchorScreen.Y, 2));
+                    if (movedFromArmed > CustomPinArmedBreakDistance)
+                    {
+                        _pinDropArmed = false;
+                        _pinDropByHold = false;
+                        HidePinTargetVisual();
+                        _pinHoldAnchorScreen = screenPoint;
+                        StartOrRestartPinHoldTimer();
+                        QueueReorderPreview(hitPoint);
+                    }
+                    return;
+                }
+
+                QueueReorderPreview(hitPoint);
+                if (_mergeTargetControl != null)
+                {
+                    StopPinHoldTimer();
+                    return;
+                }
+
+                double moved = Math.Sqrt(
+                    Math.Pow(screenPoint.X - _pinHoldAnchorScreen.X, 2) +
+                    Math.Pow(screenPoint.Y - _pinHoldAnchorScreen.Y, 2));
+                if (moved > CustomPinHoldMoveTolerance ||
+                    _pinHoldTimer == null ||
+                    !_pinHoldTimer.IsEnabled)
+                {
+                    _pinHoldAnchorScreen = screenPoint;
+                    StartOrRestartPinHoldTimer();
+                }
             }
             else
             {
+                StopPinHoldTimer();
+                _pinDropArmed = false;
+                _pinDropByHold = false;
+                HidePinTargetVisual();
                 QueueOleFallback();
+            }
+        }
+
+        private void StartOrRestartPinHoldTimer()
+        {
+            if (_pinHoldTimer == null)
+            {
+                _pinHoldTimer = new DispatcherTimer();
+                _pinHoldTimer.Interval = TimeSpan.FromMilliseconds(CustomPinHoldDelayMs);
+                _pinHoldTimer.Tick += PinHoldTimer_Tick;
+            }
+            else
+            {
+                _pinHoldTimer.Stop();
+            }
+
+            _pinHoldTimer.Start();
+        }
+
+        private void StopPinHoldTimer()
+        {
+            if (_pinHoldTimer != null)
+            {
+                _pinHoldTimer.Stop();
+            }
+        }
+
+        private void PinHoldTimer_Tick(object sender, EventArgs e)
+        {
+            StopPinHoldTimer();
+            if (!_internalDragActive || _internalDragItem == null || _mergeTargetControl != null)
+            {
+                return;
+            }
+
+            Point cursor = GetCursorScreenPoint();
+            if (!ContainsScreenPoint(cursor, InternalDragExitMargin))
+            {
+                return;
+            }
+
+            _pinDropArmed = true;
+            _pinDropByHold = true;
+            ResetAutoFlowPreviewSlides();
+            _pinDropHostCellPos = ComputePinCellForScreenPoint(cursor);
+            ShowOrMovePinTargetVisual(_pinDropHostCellPos, true);
+        }
+
+        private void ResetAutoFlowPreviewSlides()
+        {
+            if (_dragAutoFlowControls == null)
+            {
+                return;
+            }
+
+            _dragPreviewOrder = new List<DesktopItemControl>(_dragAutoFlowControls);
+            for (int i = 0; i < _dragAutoFlowControls.Count; i++)
+            {
+                DesktopItemControl item = _dragAutoFlowControls[i];
+                if (item != null)
+                {
+                    MoveIconToOffset(item, 0.0, 0.0, ReorderSlideDurationMs);
+                }
+            }
+        }
+
+        private Point ComputePinCellForScreenPoint(Point screenPoint)
+        {
+            Point hostCursor = PointToItemsHost(screenPoint);
+            Point visualTopLeft = new Point(
+                hostCursor.X - _internalDragGrabOffset.X,
+                hostCursor.Y - _internalDragGrabOffset.Y);
+            double hostWidth = _itemsHost != null && _itemsHost.ActualWidth > 0
+                ? _itemsHost.ActualWidth
+                : (_itemsScroll != null && _itemsScroll.ActualWidth > 0 ? _itemsScroll.ActualWidth : 320.0);
+            return RegionItemsPanel.ComputeCustomPinPosition(visualTopLeft, hostWidth);
+        }
+
+        private void ShowOrMovePinTargetVisual(Point cellPos, bool byHold)
+        {
+            if (_dragLayer == null || _itemsHost == null)
+            {
+                return;
+            }
+
+            if (_pinTargetVisual == null)
+            {
+                _pinTargetBadgeText = new TextBlock
+                {
+                    Text = "松手固定到此位置",
+                    FontSize = 10.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = new SolidColorBrush(Color.FromRgb(230, 246, 255)),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Bottom
+                };
+
+                Border badge = new Border
+                {
+                    Background = new SolidColorBrush(Color.FromArgb(205, 16, 48, 86)),
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(190, 96, 190, 255)),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(6, 2, 6, 2),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Bottom,
+                    Margin = new Thickness(0, 0, 0, 4),
+                    Child = _pinTargetBadgeText
+                };
+
+                _pinTargetVisual = new Border
+                {
+                    Width = 82,
+                    Height = 94,
+                    CornerRadius = new CornerRadius(10),
+                    Background = new SolidColorBrush(Color.FromArgb(34, 72, 168, 255)),
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(215, 108, 200, 255)),
+                    BorderThickness = new Thickness(1.5),
+                    IsHitTestVisible = false,
+                    Child = badge
+                };
+            }
+
+            if (_pinTargetBadgeText != null)
+            {
+                _pinTargetBadgeText.Text = byHold ? "松手固定到此位置" : "固定到此位置";
+            }
+
+            Point layerTopLeft;
+            try
+            {
+                layerTopLeft = _itemsHost.TranslatePoint(
+                    new Point(cellPos.X + 3.0, cellPos.Y + 3.0),
+                    _dragLayer);
+            }
+            catch
+            {
+                layerTopLeft = new Point(cellPos.X + 3.0, cellPos.Y + 3.0);
+            }
+
+            if (!_dragLayer.Children.Contains(_pinTargetVisual))
+            {
+                _dragLayer.Children.Add(_pinTargetVisual);
+            }
+            Panel.SetZIndex(_pinTargetVisual, 999999);
+            Canvas.SetLeft(_pinTargetVisual, layerTopLeft.X);
+            Canvas.SetTop(_pinTargetVisual, layerTopLeft.Y);
+            _pinTargetVisual.Visibility = Visibility.Visible;
+        }
+
+        private void HidePinTargetVisual()
+        {
+            if (_pinTargetVisual != null)
+            {
+                _pinTargetVisual.Visibility = Visibility.Collapsed;
+                if (_dragLayer != null && _dragLayer.Children.Contains(_pinTargetVisual))
+                {
+                    _dragLayer.Children.Remove(_pinTargetVisual);
+                }
             }
         }
 
@@ -3336,8 +3734,27 @@ namespace GhostDesk
                 return;
             }
 
+            StopPinHoldTimer();
             DesktopItemControl droppedItem = _internalDragItem;
-            PreviewReorder(GetInternalDragHitPoint(screenPoint), droppedItem);
+            Point hitPoint = GetInternalDragHitPoint(screenPoint);
+
+            if (_pinDropArmed &&
+                _mergeTargetControl == null &&
+                droppedItem != null &&
+                droppedItem.Model != null)
+            {
+                Point pinCell = _pinDropByHold
+                    ? _pinDropHostCellPos
+                    : ComputePinCellForScreenPoint(screenPoint);
+                droppedItem.Model.CustomX = pinCell.X;
+                droppedItem.Model.CustomY = pinCell.Y;
+                FinishInternalDragSession(true);
+                RefreshItems();
+                NotifyChanged();
+                return;
+            }
+
+            PreviewReorder(hitPoint, droppedItem);
             DesktopItemControl mergeTarget = _mergeTargetControl;
             if (mergeTarget != null &&
                 droppedItem != null &&
@@ -3354,17 +3771,21 @@ namespace GhostDesk
             }
 
             List<DesktopItemControl> previewOrder = _dragPreviewOrder;
-            List<Rect> slotRects = _dragSlotRects;
+            List<Rect> slotRects = _dragAutoFlowSlotRects;
+            bool fullAutoFlow = previewOrder != null &&
+                previewOrder.Count == _itemsHost.Children.Count &&
+                slotRects != null &&
+                slotRects.Count == _itemsHost.Children.Count;
 
-            Dictionary<DesktopItemControl, Point> visualPositions =
-                new Dictionary<DesktopItemControl, Point>(_itemsHost.Children.Count);
-            Point hostCursor = PointToItemsHost(screenPoint);
-            Point droppedVisual = new Point(
-                hostCursor.X - _internalDragGrabOffset.X,
-                hostCursor.Y - _internalDragGrabOffset.Y);
-
-            if (slotRects != null && slotRects.Count == _itemsHost.Children.Count)
+            Dictionary<DesktopItemControl, Point> visualPositions = null;
+            if (fullAutoFlow)
             {
+                visualPositions = new Dictionary<DesktopItemControl, Point>(_itemsHost.Children.Count);
+                Point hostCursor = PointToItemsHost(screenPoint);
+                Point droppedVisual = new Point(
+                    hostCursor.X - _internalDragGrabOffset.X,
+                    hostCursor.Y - _internalDragGrabOffset.Y);
+
                 for (int index = 0; index < _itemsHost.Children.Count; index++)
                 {
                     DesktopItemControl child = _itemsHost.Children[index] as DesktopItemControl;
@@ -3388,12 +3809,10 @@ namespace GhostDesk
                 }
             }
 
-            FinishInternalDragSession(false);
+            FinishInternalDragSession(!fullAutoFlow);
             CommitVisualOrder(previewOrder);
 
-            if (previewOrder != null &&
-                slotRects != null &&
-                previewOrder.Count == slotRects.Count)
+            if (fullAutoFlow && visualPositions != null)
             {
                 for (int newIndex = 0; newIndex < previewOrder.Count; newIndex++)
                 {
@@ -3682,6 +4101,10 @@ namespace GhostDesk
             }
 
             DesktopItemControl source = _internalDragItem;
+            StopPinHoldTimer();
+            _pinDropArmed = false;
+            _pinDropByHold = false;
+            HidePinTargetVisual();
             SetMergeTargetControl(null);
             _internalDragActive = false;
             _internalDragItem = null;
@@ -3690,6 +4113,8 @@ namespace GhostDesk
             _oleTransferRunning = false;
             _resumeCaptureFromOle = false;
             _dragPreviewOrder = null;
+            _dragAutoFlowControls = null;
+            _dragAutoFlowSlotRects = null;
             _dragSlotRects = null;
 
             if (_internalDragGhost != null)
@@ -4744,6 +5169,7 @@ namespace GhostDesk
             }
 
             _model.Items.Remove(dragged);
+            dragged.ClearCustomPosition();
 
             if (target.IsGroup)
             {
@@ -4761,6 +5187,10 @@ namespace GhostDesk
                     replacedIndex = Math.Min(targetIndex, _model.Items.Count);
                 }
 
+                double? groupX = target.HasCustomPosition ? target.CustomX : (double?)null;
+                double? groupY = target.HasCustomPosition ? target.CustomY : (double?)null;
+                target.ClearCustomPosition();
+
                 DesktopItem group = new DesktopItem
                 {
                     Type = DesktopItem.TypeGroup,
@@ -4771,6 +5201,8 @@ namespace GhostDesk
                     IconPath = "",
                     ExternalReference = false,
                     HiddenByGhostDesk = false,
+                    CustomX = groupX,
+                    CustomY = groupY,
                     Children = new List<DesktopItem> { target, dragged }
                 };
 
@@ -4830,6 +5262,7 @@ namespace GhostDesk
             }
 
             _model.Items.Remove(item);
+            item.ClearCustomPosition();
             List<DesktopItem> children = targetGroup.EnsureChildren();
             if (!children.Contains(item))
             {
@@ -4933,9 +5366,104 @@ namespace GhostDesk
                 _model.Items.RemoveAt(groupIndex);
                 if (remaining != null && !remaining.IsGroup)
                 {
+                    if (group.HasCustomPosition)
+                    {
+                        remaining.CustomX = group.CustomX;
+                        remaining.CustomY = group.CustomY;
+                    }
+                    else
+                    {
+                        remaining.ClearCustomPosition();
+                    }
                     _model.Items.Insert(groupIndex, remaining);
                 }
             }
+        }
+
+        internal void SetIconLayoutMode(string mode)
+        {
+            string normalized = ConfigStore.NormalizeIconLayoutMode(mode);
+            bool enteringFree = string.Equals(
+                normalized,
+                RegionConfig.LayoutFree,
+                StringComparison.OrdinalIgnoreCase);
+
+            if (enteringFree && !_model.IsFreeLayout && _itemsHost != null)
+            {
+                double hostWidth = _itemsHost.ActualWidth > 0
+                    ? _itemsHost.ActualWidth
+                    : (_itemsScroll != null && _itemsScroll.ActualWidth > 0 ? _itemsScroll.ActualWidth : 320.0);
+                List<Rect> rects = RegionItemsPanel.ComputeLayoutRects(_model.Items, hostWidth);
+                for (int i = 0; i < _model.Items.Count && i < rects.Count; i++)
+                {
+                    DesktopItem item = _model.Items[i];
+                    if (item != null && !item.HasCustomPosition)
+                    {
+                        item.CustomX = Math.Round(rects[i].X, 1);
+                        item.CustomY = Math.Round(rects[i].Y, 1);
+                    }
+                }
+            }
+
+            _model.IconLayoutMode = normalized;
+            RefreshItems();
+            NotifyChanged();
+        }
+
+        internal void TidyAutoSortItems()
+        {
+            _model.IconLayoutMode = RegionConfig.LayoutAuto;
+            if (_model.Items != null)
+            {
+                foreach (DesktopItem item in _model.Items)
+                {
+                    if (item != null)
+                    {
+                        item.ClearCustomPosition();
+                    }
+                }
+            }
+
+            RefreshItems();
+            NotifyChanged();
+        }
+
+        internal void PinItemAtCurrentPosition(DesktopItem item)
+        {
+            if (item == null || _model.Items == null)
+            {
+                return;
+            }
+
+            int index = _model.Items.IndexOf(item);
+            if (index < 0)
+            {
+                return;
+            }
+
+            double hostWidth = _itemsHost != null && _itemsHost.ActualWidth > 0
+                ? _itemsHost.ActualWidth
+                : (_itemsScroll != null && _itemsScroll.ActualWidth > 0 ? _itemsScroll.ActualWidth : 320.0);
+            List<Rect> rects = RegionItemsPanel.ComputeLayoutRects(_model.Items, hostWidth);
+            if (index < rects.Count)
+            {
+                item.CustomX = Math.Round(rects[index].X, 1);
+                item.CustomY = Math.Round(rects[index].Y, 1);
+                RefreshItems();
+                NotifyChanged();
+            }
+        }
+
+        internal void ClearItemCustomPosition(DesktopItem item)
+        {
+            if (item == null || !item.HasCustomPosition)
+            {
+                return;
+            }
+
+            item.ClearCustomPosition();
+            RefreshItems();
+            NotifyChanged();
         }
 
         internal void MoveItemOutOfGroup(DesktopItem group, DesktopItem child)
@@ -5673,6 +6201,25 @@ namespace GhostDesk
                 grid.Children.Add(icon);
             }
 
+            if (_model != null && _model.HasCustomPosition)
+            {
+                Border pinDot = new Border
+                {
+                    Width = 7,
+                    Height = 7,
+                    CornerRadius = new CornerRadius(3.5),
+                    Background = new SolidColorBrush(Color.FromArgb(220, 118, 208, 255)),
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(180, 14, 34, 62)),
+                    BorderThickness = new Thickness(0.8),
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Margin = new Thickness(0, 2, 4, 0),
+                    IsHitTestVisible = false
+                };
+                Grid.SetRow(pinDot, 0);
+                grid.Children.Add(pinDot);
+            }
+
             TextBlock name = new TextBlock();
             name.Text = GetDisplayName();
             name.FontSize = 11;
@@ -5836,7 +6383,42 @@ namespace GhostDesk
                 moveToGroup.SubmenuOpened += delegate { populate(); };
                 menu.Opened += delegate { populate(); };
                 menu.Items.Add(moveToGroup);
+
+                AddPinToggleMenuItem(menu);
             }
+        }
+
+        private void AddPinToggleMenuItem(ContextMenu menu)
+        {
+            if (_model == null)
+            {
+                return;
+            }
+
+            MenuItem pinToggle = new MenuItem
+            {
+                Header = _model.HasCustomPosition
+                    ? "取消固定位置（恢复自动排序）"
+                    : "固定到当前位置"
+            };
+            pinToggle.Click += delegate
+            {
+                RegionControl owner = FindAncestor<RegionControl>();
+                if (owner == null)
+                {
+                    return;
+                }
+
+                if (_model.HasCustomPosition)
+                {
+                    owner.ClearItemCustomPosition(_model);
+                }
+                else
+                {
+                    owner.PinItemAtCurrentPosition(_model);
+                }
+            };
+            menu.Items.Add(pinToggle);
         }
 
         private void PopulateGroupMenu(ContextMenu menu)
@@ -5892,6 +6474,9 @@ namespace GhostDesk
                 };
                 menu.Items.Add(deleteEmpty);
             }
+
+            menu.Items.Add(new Separator());
+            AddPinToggleMenuItem(menu);
         }
 
         private void RenameGroup_Click(object sender, RoutedEventArgs e)
@@ -7237,6 +7822,206 @@ namespace GhostDesk
                 "GhostDesk",
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);
+        }
+    }
+
+    internal sealed class RegionItemsPanel : Panel
+    {
+        internal const double CellWidth = 88.0;
+        internal const double CellHeight = 100.0;
+        private const double CustomPinGridSnapTolerance = 6.0;
+        private const double AutoFlowCollisionOverlapRatio = 0.30;
+
+        private readonly RegionConfig _region;
+
+        public RegionItemsPanel(RegionConfig region)
+        {
+            _region = region;
+        }
+
+        internal static Point ComputeCustomPinPosition(Point visualTopLeftInHost, double availableWidth)
+        {
+            double usableWidth = double.IsNaN(availableWidth) ||
+                double.IsInfinity(availableWidth) ||
+                availableWidth < CellWidth
+                ? CellWidth
+                : availableWidth;
+            double maxX = Math.Max(0.0, usableWidth - CellWidth);
+
+            double rawX = Math.Max(0.0, Math.Min(maxX, visualTopLeftInHost.X - 3.0));
+            double rawY = Math.Max(0.0, visualTopLeftInHost.Y - 3.0);
+
+            double nearestGridX = Math.Round(rawX / CellWidth) * CellWidth;
+            if (nearestGridX <= maxX && Math.Abs(rawX - nearestGridX) <= CustomPinGridSnapTolerance)
+            {
+                rawX = nearestGridX;
+            }
+
+            double nearestGridY = Math.Round(rawY / CellHeight) * CellHeight;
+            if (Math.Abs(rawY - nearestGridY) <= CustomPinGridSnapTolerance)
+            {
+                rawY = nearestGridY;
+            }
+
+            return new Point(Math.Round(rawX, 1), Math.Round(rawY, 1));
+        }
+
+        internal static List<Rect> ComputeLayoutRects(IList<DesktopItem> items, double availableWidth)
+        {
+            int count = items == null ? 0 : items.Count;
+            List<Rect> result = new List<Rect>(count);
+            if (count == 0)
+            {
+                return result;
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                result.Add(Rect.Empty);
+            }
+
+            double usableWidth = double.IsNaN(availableWidth) ||
+                double.IsInfinity(availableWidth) ||
+                availableWidth < CellWidth
+                ? CellWidth
+                : availableWidth;
+            int columns = Math.Max(1, (int)Math.Floor(usableWidth / CellWidth));
+            double maxDisplayX = Math.Max(0.0, usableWidth - CellWidth);
+
+            List<Rect> pinnedRects = new List<Rect>();
+            for (int i = 0; i < count; i++)
+            {
+                DesktopItem item = items[i];
+                if (item == null || !item.HasCustomPosition)
+                {
+                    continue;
+                }
+
+                double px = Math.Max(0.0, Math.Min(maxDisplayX, item.CustomX.Value));
+                double py = Math.Max(0.0, item.CustomY.Value);
+                Rect rect = new Rect(px, py, CellWidth, CellHeight);
+                result[i] = rect;
+                pinnedRects.Add(rect);
+            }
+
+            double collisionThreshold = CellWidth * CellHeight * AutoFlowCollisionOverlapRatio;
+            int slot = 0;
+            int maxSlot = count + pinnedRects.Count * 4 + 32;
+            for (int i = 0; i < count; i++)
+            {
+                DesktopItem item = items[i];
+                if (item != null && item.HasCustomPosition)
+                {
+                    continue;
+                }
+
+                Rect chosen = Rect.Empty;
+                while (slot < maxSlot)
+                {
+                    double cx = (slot % columns) * CellWidth;
+                    double cy = (slot / columns) * CellHeight;
+                    slot++;
+                    Rect candidate = new Rect(cx, cy, CellWidth, CellHeight);
+                    if (!CollidesWithPinned(candidate, pinnedRects, collisionThreshold))
+                    {
+                        chosen = candidate;
+                        break;
+                    }
+                }
+
+                if (chosen.IsEmpty)
+                {
+                    double cx = (slot % columns) * CellWidth;
+                    double cy = (slot / columns) * CellHeight;
+                    slot++;
+                    chosen = new Rect(cx, cy, CellWidth, CellHeight);
+                }
+
+                result[i] = chosen;
+            }
+
+            return result;
+        }
+
+        private static bool CollidesWithPinned(
+            Rect candidate,
+            List<Rect> pinnedRects,
+            double minOverlapArea)
+        {
+            for (int i = 0; i < pinnedRects.Count; i++)
+            {
+                Rect inter = Rect.Intersect(candidate, pinnedRects[i]);
+                if (!inter.IsEmpty && inter.Width * inter.Height >= minOverlapArea)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        protected override Size MeasureOverride(Size availableSize)
+        {
+            Size childConstraint = new Size(CellWidth, CellHeight);
+            foreach (UIElement child in InternalChildren)
+            {
+                if (child != null)
+                {
+                    child.Measure(childConstraint);
+                }
+            }
+
+            List<DesktopItem> items = _region != null ? _region.Items : null;
+            double width = double.IsInfinity(availableSize.Width) || availableSize.Width <= 0
+                ? CellWidth * 4.0
+                : availableSize.Width;
+            List<Rect> rects = ComputeLayoutRects(items, width);
+
+            double maxRight = 0.0;
+            double maxBottom = 0.0;
+            for (int i = 0; i < rects.Count; i++)
+            {
+                if (rects[i].Right > maxRight)
+                {
+                    maxRight = rects[i].Right;
+                }
+                if (rects[i].Bottom > maxBottom)
+                {
+                    maxBottom = rects[i].Bottom;
+                }
+            }
+
+            double desiredW = double.IsInfinity(availableSize.Width) ? maxRight : availableSize.Width;
+            return new Size(Math.Max(CellWidth, desiredW), Math.Max(CellHeight, maxBottom));
+        }
+
+        protected override Size ArrangeOverride(Size finalSize)
+        {
+            List<DesktopItem> items = _region != null ? _region.Items : null;
+            List<Rect> rects = ComputeLayoutRects(items, finalSize.Width);
+
+            double maxBottom = 0.0;
+            int childCount = InternalChildren.Count;
+            int columns = Math.Max(1, (int)Math.Floor(Math.Max(CellWidth, finalSize.Width) / CellWidth));
+            for (int i = 0; i < childCount; i++)
+            {
+                UIElement child = InternalChildren[i];
+                if (child == null)
+                {
+                    continue;
+                }
+
+                Rect target = i < rects.Count
+                    ? rects[i]
+                    : new Rect((i % columns) * CellWidth, (i / columns) * CellHeight, CellWidth, CellHeight);
+                child.Arrange(target);
+                if (target.Bottom > maxBottom)
+                {
+                    maxBottom = target.Bottom;
+                }
+            }
+
+            return new Size(finalSize.Width, Math.Max(finalSize.Height, maxBottom));
         }
     }
 }
