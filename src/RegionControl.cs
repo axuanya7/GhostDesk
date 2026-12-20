@@ -3640,7 +3640,12 @@ namespace GhostDesk
             double hostWidth = _itemsHost != null && _itemsHost.ActualWidth > 0
                 ? _itemsHost.ActualWidth
                 : (_itemsScroll != null && _itemsScroll.ActualWidth > 0 ? _itemsScroll.ActualWidth : 320.0);
-            return RegionItemsPanel.ComputeCustomPinPosition(visualTopLeft, hostWidth);
+            DesktopItem dragged = _internalDragItem != null ? _internalDragItem.Model : null;
+            return RegionItemsPanel.ComputeCustomPinPosition(
+                visualTopLeft,
+                hostWidth,
+                _model != null ? _model.Items : null,
+                dragged);
         }
 
         private void ShowOrMovePinTargetVisual(Point cellPos, bool byHold)
@@ -3690,7 +3695,7 @@ namespace GhostDesk
 
             if (_pinTargetBadgeText != null)
             {
-                _pinTargetBadgeText.Text = byHold ? "松手固定到此位置" : "固定到此位置";
+                _pinTargetBadgeText.Text = byHold ? "松手固定" : "固定此格";
             }
 
             Point layerTopLeft;
@@ -7829,8 +7834,6 @@ namespace GhostDesk
     {
         internal const double CellWidth = 88.0;
         internal const double CellHeight = 100.0;
-        private const double CustomPinGridSnapTolerance = 6.0;
-        private const double AutoFlowCollisionOverlapRatio = 0.30;
 
         private readonly RegionConfig _region;
 
@@ -7839,31 +7842,127 @@ namespace GhostDesk
             _region = region;
         }
 
+        private static long PackCellKey(int col, int row)
+        {
+            return (((long)row) << 32) | (uint)col;
+        }
+
+        private static void FindNearestFreeGridCell(
+            int targetCol,
+            int targetRow,
+            int columns,
+            HashSet<long> occupied,
+            out int freeCol,
+            out int freeRow)
+        {
+            int cols = Math.Max(1, columns);
+            int clampedCol = Math.Max(0, Math.Min(cols - 1, targetCol));
+            int clampedRow = Math.Max(0, targetRow);
+            if (occupied == null || !occupied.Contains(PackCellKey(clampedCol, clampedRow)))
+            {
+                freeCol = clampedCol;
+                freeRow = clampedRow;
+                return;
+            }
+
+            int bestCol = clampedCol;
+            int bestRow = clampedRow + 1;
+            int bestDistSq = int.MaxValue;
+            int maxRadius = Math.Max(cols, occupied.Count + 4);
+
+            for (int r = 1; r <= maxRadius; r++)
+            {
+                int minR = Math.Max(0, clampedRow - r);
+                int maxR = clampedRow + r;
+                int minC = Math.Max(0, clampedCol - r);
+                int maxC = Math.Min(cols - 1, clampedCol + r);
+
+                for (int row = minR; row <= maxR; row++)
+                {
+                    for (int col = minC; col <= maxC; col++)
+                    {
+                        if (Math.Max(Math.Abs(col - clampedCol), Math.Abs(row - clampedRow)) != r)
+                        {
+                            continue;
+                        }
+
+                        if (occupied.Contains(PackCellKey(col, row)))
+                        {
+                            continue;
+                        }
+
+                        int dc = col - clampedCol;
+                        int dr = row - clampedRow;
+                        int distSq = dc * dc + dr * dr;
+                        if (distSq < bestDistSq ||
+                            (distSq == bestDistSq && (row < bestRow || (row == bestRow && col < bestCol))))
+                        {
+                            bestDistSq = distSq;
+                            bestCol = col;
+                            bestRow = row;
+                        }
+                    }
+                }
+
+                if (bestDistSq < int.MaxValue)
+                {
+                    freeCol = bestCol;
+                    freeRow = bestRow;
+                    return;
+                }
+            }
+
+            freeCol = clampedCol;
+            freeRow = clampedRow + occupied.Count + 1;
+        }
+
         internal static Point ComputeCustomPinPosition(Point visualTopLeftInHost, double availableWidth)
+        {
+            return ComputeCustomPinPosition(visualTopLeftInHost, availableWidth, null, null);
+        }
+
+        internal static Point ComputeCustomPinPosition(
+            Point visualTopLeftInHost,
+            double availableWidth,
+            IList<DesktopItem> allItems,
+            DesktopItem draggedItem)
         {
             double usableWidth = double.IsNaN(availableWidth) ||
                 double.IsInfinity(availableWidth) ||
                 availableWidth < CellWidth
                 ? CellWidth
                 : availableWidth;
-            double maxX = Math.Max(0.0, usableWidth - CellWidth);
+            int columns = Math.Max(1, (int)Math.Floor(usableWidth / CellWidth));
 
-            double rawX = Math.Max(0.0, Math.Min(maxX, visualTopLeftInHost.X - 3.0));
-            double rawY = Math.Max(0.0, visualTopLeftInHost.Y - 3.0);
+            double centerX = visualTopLeftInHost.X + 41.0;
+            double centerY = visualTopLeftInHost.Y + 47.0;
+            int targetCol = Math.Max(0, Math.Min(columns - 1, (int)Math.Floor(centerX / CellWidth)));
+            int targetRow = Math.Max(0, (int)Math.Floor(centerY / CellHeight));
 
-            double nearestGridX = Math.Round(rawX / CellWidth) * CellWidth;
-            if (nearestGridX <= maxX && Math.Abs(rawX - nearestGridX) <= CustomPinGridSnapTolerance)
+            HashSet<long> occupied = new HashSet<long>();
+            if (allItems != null)
             {
-                rawX = nearestGridX;
+                for (int i = 0; i < allItems.Count; i++)
+                {
+                    DesktopItem item = allItems[i];
+                    if (item == null || ReferenceEquals(item, draggedItem) || !item.HasCustomPosition)
+                    {
+                        continue;
+                    }
+
+                    int col = Math.Max(0, Math.Min(columns - 1, (int)Math.Round(item.CustomX.Value / CellWidth)));
+                    int row = Math.Max(0, (int)Math.Round(item.CustomY.Value / CellHeight));
+                    int freeCol;
+                    int freeRow;
+                    FindNearestFreeGridCell(col, row, columns, occupied, out freeCol, out freeRow);
+                    occupied.Add(PackCellKey(freeCol, freeRow));
+                }
             }
 
-            double nearestGridY = Math.Round(rawY / CellHeight) * CellHeight;
-            if (Math.Abs(rawY - nearestGridY) <= CustomPinGridSnapTolerance)
-            {
-                rawY = nearestGridY;
-            }
-
-            return new Point(Math.Round(rawX, 1), Math.Round(rawY, 1));
+            int chosenCol;
+            int chosenRow;
+            FindNearestFreeGridCell(targetCol, targetRow, columns, occupied, out chosenCol, out chosenRow);
+            return new Point(chosenCol * CellWidth, chosenRow * CellHeight);
         }
 
         internal static List<Rect> ComputeLayoutRects(IList<DesktopItem> items, double availableWidth)
@@ -7886,9 +7985,8 @@ namespace GhostDesk
                 ? CellWidth
                 : availableWidth;
             int columns = Math.Max(1, (int)Math.Floor(usableWidth / CellWidth));
-            double maxDisplayX = Math.Max(0.0, usableWidth - CellWidth);
+            HashSet<long> occupiedCells = new HashSet<long>();
 
-            List<Rect> pinnedRects = new List<Rect>();
             for (int i = 0; i < count; i++)
             {
                 DesktopItem item = items[i];
@@ -7897,16 +7995,16 @@ namespace GhostDesk
                     continue;
                 }
 
-                double px = Math.Max(0.0, Math.Min(maxDisplayX, item.CustomX.Value));
-                double py = Math.Max(0.0, item.CustomY.Value);
-                Rect rect = new Rect(px, py, CellWidth, CellHeight);
-                result[i] = rect;
-                pinnedRects.Add(rect);
+                int col = Math.Max(0, Math.Min(columns - 1, (int)Math.Round(item.CustomX.Value / CellWidth)));
+                int row = Math.Max(0, (int)Math.Round(item.CustomY.Value / CellHeight));
+                int freeCol;
+                int freeRow;
+                FindNearestFreeGridCell(col, row, columns, occupiedCells, out freeCol, out freeRow);
+                occupiedCells.Add(PackCellKey(freeCol, freeRow));
+                result[i] = new Rect(freeCol * CellWidth, freeRow * CellHeight, CellWidth, CellHeight);
             }
 
-            double collisionThreshold = CellWidth * CellHeight * AutoFlowCollisionOverlapRatio;
             int slot = 0;
-            int maxSlot = count + pinnedRects.Count * 4 + 32;
             for (int i = 0; i < count; i++)
             {
                 DesktopItem item = items[i];
@@ -7915,49 +8013,19 @@ namespace GhostDesk
                     continue;
                 }
 
-                Rect chosen = Rect.Empty;
-                while (slot < maxSlot)
+                while (occupiedCells.Contains(PackCellKey(slot % columns, slot / columns)))
                 {
-                    double cx = (slot % columns) * CellWidth;
-                    double cy = (slot / columns) * CellHeight;
                     slot++;
-                    Rect candidate = new Rect(cx, cy, CellWidth, CellHeight);
-                    if (!CollidesWithPinned(candidate, pinnedRects, collisionThreshold))
-                    {
-                        chosen = candidate;
-                        break;
-                    }
                 }
 
-                if (chosen.IsEmpty)
-                {
-                    double cx = (slot % columns) * CellWidth;
-                    double cy = (slot / columns) * CellHeight;
-                    slot++;
-                    chosen = new Rect(cx, cy, CellWidth, CellHeight);
-                }
-
-                result[i] = chosen;
+                int col = slot % columns;
+                int row = slot / columns;
+                slot++;
+                occupiedCells.Add(PackCellKey(col, row));
+                result[i] = new Rect(col * CellWidth, row * CellHeight, CellWidth, CellHeight);
             }
 
             return result;
-        }
-
-        private static bool CollidesWithPinned(
-            Rect candidate,
-            List<Rect> pinnedRects,
-            double minOverlapArea)
-        {
-            for (int i = 0; i < pinnedRects.Count; i++)
-            {
-                Rect inter = Rect.Intersect(candidate, pinnedRects[i]);
-                if (!inter.IsEmpty && inter.Width * inter.Height >= minOverlapArea)
-                {
-                    return true;
-                }
-            }
-
-            return false;
         }
 
         protected override Size MeasureOverride(Size availableSize)
