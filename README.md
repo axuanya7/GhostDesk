@@ -12,6 +12,7 @@ GhostDesk 是一款面向 Windows 11 的桌面分区收纳工具。你可以把�
 - 支持从桌面拖入文件、文件夹和快捷方式；拖入后文件留在原位置，仅记录引用并隐藏桌面图标
 - 支持把分区内的项目放回桌面，或对桌面以外的项目执行「放回源路径」，只移除引用并恢复可见性
 - 支持分区内图标二次分类分组：拖拽图标叠加即可合成四宫格分组方格，悬停自动在原地以匹配分区的玻璃弹窗展开（悬停延迟可在设置中调整），支持重命名、自定义图标、拖出自动还原与按住弹窗标题栏直接移动分组
+- 支持自定义图标网格位置：保留默认自动排序的同时，拖动图标停留片刻即可将其对齐网格固定在当前位置（停留延迟可在设置中自定义），并支持分区右键切换「自由摆放」或「一键整理」
 - 设置中可临时「显示隐藏文件」，以半透明样式查看收纳中的图标
 - 支持在分区右键菜单中新建文件夹或文本文档，新建项目会自动避开重名
 - 右键图标支持打开、管理员运行、记事本编辑 Windows 支持的文本和脚本文件、打开所在位置、复制路径、重命名、自定义图标、属性、放回桌面、删除到回收站等操作
@@ -26,8 +27,8 @@ GhostDesk 是一款面向 Windows 11 的桌面分区收纳工具。你可以把�
 最新版本：
 
 - [GitHub Releases](https://github.com/axuanya7/GhostDesk/releases/latest)
-- [GhostDesk-Setup-1.6.4.exe](https://github.com/axuanya7/GhostDesk/releases/download/v1.6.4/GhostDesk-Setup-1.6.4.exe)
-- [GhostDesk-v1.6.4-win-x64.zip](https://github.com/axuanya7/GhostDesk/releases/download/v1.6.4/GhostDesk-v1.6.4-win-x64.zip)
+- [GhostDesk-Setup-1.6.5.exe](https://github.com/axuanya7/GhostDesk/releases/download/v1.6.5/GhostDesk-Setup-1.6.5.exe)
+- [GhostDesk-v1.6.5-win-x64.zip](https://github.com/axuanya7/GhostDesk/releases/download/v1.6.5/GhostDesk-v1.6.5-win-x64.zip)
 
 推荐使用安装版，更新时可在软件内直接下载并替换。便携版无需安装，解压后运行 `GhostDesk.exe` 即可。
 
