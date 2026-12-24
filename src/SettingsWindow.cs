@@ -2033,7 +2033,7 @@ namespace GhostDesk
                 new Thickness(0, 0, 7, 0)));
             gestureGrid.Children.Add(CreateCompactSliderCard(
                 "拖动停留固定延迟",
-                "自动排序模式下拖住图标停住多久后固定到当前网格（越小越快固定）",
+                "自动排序模式下拖到空白网格停住多久后固定位置（越小越快固定）",
                 _pinHoldDelaySlider,
                 _pinHoldDelayValue,
                 new Thickness(7, 0, 0, 0)));
@@ -5306,7 +5306,7 @@ namespace GhostDesk
             List<string> sections = new List<string>();
             sections.Add("【自定义图标位置与自动排序】");
             sections.Add("• 自动排序：正常快速拖动图标可交换或调整顺序，其余未固定图标会自动顺排。");
-            sections.Add("• 拖动停留固定：在自动排序模式下，拖住图标停留片刻出现「松手固定」蓝框后松手，即可将图标严格对齐网格固定到当前位置（可在「隐身与交互」中调节停留触发延迟）。");
+            sections.Add("• 拖动停留固定：在自动排序模式下，拖住图标到空白网格停留片刻出现「松手固定」蓝框后松手，即可将图标严格对齐网格固定到当前位置（在顺排格内停留仅调整顺序、不触发固定；可在「隐身与交互」中调节停留触发延迟）。");
             sections.Add("• 自由摆放与整理：已固定图标右上角带青蓝角标点，可随拖随放；右键单个图标可「固定 / 取消固定位置」，右键分区 →「图标排列」可切换自由摆放或一键整理恢复自动排序。");
 
             sections.Add("【分区内图标二次分类分组】");
