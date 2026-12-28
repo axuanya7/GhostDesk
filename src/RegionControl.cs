@@ -85,7 +85,53 @@ namespace GhostDesk
         private TextBlock _collapseGlyph;
         private Button _collapseButton;
         private Button _launchButton;
-        private Thumb _resizeGrip;
+        [Flags]
+        internal enum ResizeEdgeFlags
+        {
+            None = 0,
+            Left = 1,
+            Right = 2,
+            Top = 4,
+            Bottom = 8
+        }
+
+        private readonly List<Thumb> _resizeThumbs = new List<Thumb>(8);
+        private bool _resizing;
+        private ResizeEdgeFlags _activeResizeEdges;
+        private Rect _resizeStartRect;
+        private Point _resizeStartCursorInCanvas;
+        private static readonly ControlTemplate InvisibleThumbTemplate = CreateInvisibleThumbTemplate();
+
+        private bool IsResizing
+        {
+            get
+            {
+                if (_resizing)
+                {
+                    return true;
+                }
+
+                for (int i = 0; i < _resizeThumbs.Count; i++)
+                {
+                    if (_resizeThumbs[i] != null && _resizeThumbs[i].IsDragging)
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+        }
+
+        private static ControlTemplate CreateInvisibleThumbTemplate()
+        {
+            ControlTemplate template = new ControlTemplate(typeof(Thumb));
+            FrameworkElementFactory border = new FrameworkElementFactory(typeof(Border));
+            border.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+            template.VisualTree = border;
+            template.Seal();
+            return template;
+        }
         private bool _moving;
         private bool _interactionActive;
         private int _modalDialogDepth;
@@ -1001,26 +1047,6 @@ namespace GhostDesk
             scroll.Content = _itemsHost;
             _rootGrid.Children.Add(scroll);
 
-            _resizeGrip = new Thumb();
-            _resizeGrip.Width = 14;
-            _resizeGrip.Height = 14;
-            _resizeGrip.HorizontalAlignment = HorizontalAlignment.Right;
-            _resizeGrip.VerticalAlignment = VerticalAlignment.Bottom;
-            _resizeGrip.Margin = new Thickness(0, 0, 1, 1);
-            _resizeGrip.Cursor = Cursors.SizeNWSE;
-            _resizeGrip.Background = Brushes.Transparent;
-            _resizeGrip.Opacity = 0.55;
-            _resizeGrip.Focusable = false;
-            _resizeGrip.IsTabStop = false;
-            _resizeGrip.FocusVisualStyle = null;
-            _resizeGrip.DragStarted += Resize_DragStarted;
-            _resizeGrip.DragDelta += Resize_DragDelta;
-            _resizeGrip.DragCompleted += Resize_DragCompleted;
-            Grid.SetRow(_resizeGrip, 1);
-            Grid.SetColumn(_resizeGrip, 0);
-            Grid.SetColumnSpan(_resizeGrip, 2);
-            _rootGrid.Children.Add(_resizeGrip);
-
             _shellGrid = new Grid();
             _surfaceBorder = new Border
             {
@@ -1033,6 +1059,8 @@ namespace GhostDesk
             _rootGrid.Margin = _contentPadding;
             _rootGrid.ClipToBounds = true;
             _shellGrid.Children.Add(_rootGrid);
+
+            AddResizeThumbs();
 
             Child = _shellGrid;
             ContextMenu = BuildRegionMenu();
@@ -1506,6 +1534,12 @@ namespace GhostDesk
 
         private void BeginRename()
         {
+            if (IsVerticalDock())
+            {
+                BeginVerticalRenameDialog();
+                return;
+            }
+
             if (_renameBox != null)
             {
                 return;
@@ -1596,9 +1630,51 @@ namespace GhostDesk
                 if (value != _model.Name)
                 {
                     _model.Name = value;
-                    _titleText.Text = value;
+                    RefreshTitleText();
                     NotifyChanged();
                 }
+            }
+        }
+
+        private void BeginVerticalRenameDialog()
+        {
+            GlassPromptWindow dialog = new GlassPromptWindow(
+                "重命名分区",
+                new GlassPromptField
+                {
+                    Label = "分区名称",
+                    Value = _model.Name ?? ""
+                });
+            Window owner = Window.GetWindow(this);
+            if (owner != null)
+            {
+                dialog.Owner = owner;
+                dialog.WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            }
+
+            BeginModalDialog();
+            bool? result;
+            try
+            {
+                result = dialog.ShowDialog();
+            }
+            finally
+            {
+                EndModalDialog();
+            }
+
+            if (result != true)
+            {
+                return;
+            }
+
+            string[] values = dialog.GetValues();
+            string value = values.Length > 0 ? (values[0] ?? "").Trim() : "";
+            if (!string.IsNullOrWhiteSpace(value) && value != _model.Name)
+            {
+                _model.Name = value;
+                RefreshTitleText();
+                NotifyChanged();
             }
         }
 
@@ -1670,6 +1746,9 @@ namespace GhostDesk
                 _header.ReleaseMouseCapture();
                 Mouse.OverrideCursor = null;
             }
+
+            _resizing = false;
+            _activeResizeEdges = ResizeEdgeFlags.None;
 
             CloseOpenContextMenus();
 
@@ -1961,6 +2040,139 @@ namespace GhostDesk
                 string.Equals(side, RegionConfig.DockRight, StringComparison.Ordinal);
         }
 
+        internal static string FormatVerticalTitle(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+            {
+                return "";
+            }
+
+            List<string> lines = new List<string>();
+            int i = 0;
+            while (i < name.Length)
+            {
+                char ch = name[i];
+                if (char.IsWhiteSpace(ch))
+                {
+                    i++;
+                    continue;
+                }
+
+                if (IsAsciiAlnum(ch))
+                {
+                    int start = i;
+                    while (i < name.Length && IsAsciiAlnum(name[i]))
+                    {
+                        i++;
+                    }
+
+                    int runLen = i - start;
+                    if (runLen <= 2)
+                    {
+                        lines.Add(name.Substring(start, runLen));
+                    }
+                    else
+                    {
+                        for (int j = start; j < i; j++)
+                        {
+                            lines.Add(name[j].ToString());
+                        }
+                    }
+                    continue;
+                }
+
+                if (char.IsHighSurrogate(ch) && i + 1 < name.Length && char.IsLowSurrogate(name[i + 1]))
+                {
+                    lines.Add(name.Substring(i, 2));
+                    i += 2;
+                    continue;
+                }
+
+                lines.Add(ch.ToString());
+                i++;
+            }
+
+            return string.Join("\n", lines.ToArray());
+        }
+
+        private static bool IsAsciiAlnum(char ch)
+        {
+            return (ch >= 'a' && ch <= 'z') ||
+                (ch >= 'A' && ch <= 'Z') ||
+                (ch >= '0' && ch <= '9');
+        }
+
+        private void RefreshTitleText()
+        {
+            if (_titleText == null)
+            {
+                return;
+            }
+
+            _titleText.Text = IsVerticalDock()
+                ? FormatVerticalTitle(_model.Name)
+                : (_model.Name ?? "");
+        }
+
+        private void AddResizeThumbs()
+        {
+            if (_shellGrid == null)
+            {
+                return;
+            }
+
+            _resizeThumbs.Clear();
+            // 四条边先添加，四个角后添加确保角落热区优先命中
+            AddSingleResizeThumb(ResizeEdgeFlags.Left, 7, double.NaN, HorizontalAlignment.Left, VerticalAlignment.Stretch, new Thickness(0, 12, 0, 12), Cursors.SizeWE);
+            AddSingleResizeThumb(ResizeEdgeFlags.Right, 7, double.NaN, HorizontalAlignment.Right, VerticalAlignment.Stretch, new Thickness(0, 12, 0, 12), Cursors.SizeWE);
+            AddSingleResizeThumb(ResizeEdgeFlags.Top, double.NaN, 5, HorizontalAlignment.Stretch, VerticalAlignment.Top, new Thickness(12, 0, 12, 0), Cursors.SizeNS);
+            AddSingleResizeThumb(ResizeEdgeFlags.Bottom, double.NaN, 8, HorizontalAlignment.Stretch, VerticalAlignment.Bottom, new Thickness(12, 0, 12, 0), Cursors.SizeNS);
+
+            AddSingleResizeThumb(ResizeEdgeFlags.Top | ResizeEdgeFlags.Left, 12, 12, HorizontalAlignment.Left, VerticalAlignment.Top, new Thickness(0), Cursors.SizeNWSE);
+            AddSingleResizeThumb(ResizeEdgeFlags.Top | ResizeEdgeFlags.Right, 12, 12, HorizontalAlignment.Right, VerticalAlignment.Top, new Thickness(0), Cursors.SizeNESW);
+            AddSingleResizeThumb(ResizeEdgeFlags.Bottom | ResizeEdgeFlags.Left, 14, 14, HorizontalAlignment.Left, VerticalAlignment.Bottom, new Thickness(0), Cursors.SizeNESW);
+            AddSingleResizeThumb(ResizeEdgeFlags.Bottom | ResizeEdgeFlags.Right, 14, 14, HorizontalAlignment.Right, VerticalAlignment.Bottom, new Thickness(0), Cursors.SizeNWSE);
+        }
+
+        private void AddSingleResizeThumb(
+            ResizeEdgeFlags edges,
+            double width,
+            double height,
+            HorizontalAlignment hAlign,
+            VerticalAlignment vAlign,
+            Thickness margin,
+            Cursor cursor)
+        {
+            Thumb thumb = new Thumb
+            {
+                Tag = edges,
+                HorizontalAlignment = hAlign,
+                VerticalAlignment = vAlign,
+                Margin = margin,
+                Cursor = cursor,
+                Background = Brushes.Transparent,
+                Template = InvisibleThumbTemplate,
+                Focusable = false,
+                IsTabStop = false,
+                FocusVisualStyle = null
+            };
+            if (!double.IsNaN(width))
+            {
+                thumb.Width = width;
+            }
+            if (!double.IsNaN(height))
+            {
+                thumb.Height = height;
+            }
+
+            thumb.DragStarted += Resize_DragStarted;
+            thumb.DragDelta += Resize_DragDelta;
+            thumb.DragCompleted += Resize_DragCompleted;
+            Panel.SetZIndex(thumb, 100);
+            _shellGrid.Children.Add(thumb);
+            _resizeThumbs.Add(thumb);
+        }
+
         private void UpdateDockChrome()
         {
             if (_header == null ||
@@ -1980,39 +2192,30 @@ namespace GhostDesk
             bool verticalCollapsed = _collapsed && vertical;
 
             ConfigureDockStructure(vertical, bottom, right, verticalCollapsed);
+            ConfigureHeaderGridLayout(vertical);
             // 竖排收起后也要留着标题，否则一排竖条长得一模一样，分不清哪个是哪个
+            RefreshTitleText();
             _titleText.Visibility = _renameBox == null
                 ? Visibility.Visible
                 : Visibility.Collapsed;
-            UpdateCollapsedTitleMaxWidth();
             _launchButton.Visibility = !verticalCollapsed && _model.HasValidLaunchItems()
                 ? Visibility.Visible
                 : Visibility.Collapsed;
-            _resizeGrip.Visibility = _collapsed
-                ? Visibility.Collapsed
-                : Visibility.Visible;
+            UpdateCollapsedTitleMaxWidth();
 
-            if (verticalCollapsed)
+            Visibility resizeVisibility = _collapsed ? Visibility.Collapsed : Visibility.Visible;
+            for (int i = 0; i < _resizeThumbs.Count; i++)
             {
-                _header.Padding = new Thickness(0);
-                Grid.SetColumn(_headerDragArea, 0);
-                Grid.SetColumnSpan(_headerDragArea, 4);
-            }
-            else
-            {
-                _header.Padding = vertical
-                    ? new Thickness(0)
-                    : new Thickness(9, 0, 9, 0);
-                Grid.SetColumn(_headerDragArea, 1);
-                Grid.SetColumnSpan(_headerDragArea, 1);
+                _resizeThumbs[i].Visibility = resizeVisibility;
             }
 
-            double headerRotation = vertical ? (right ? 90.0 : -90.0) : 0.0;
-            _headerGrid.LayoutTransform = vertical
-                ? new RotateTransform(headerRotation)
-                : Transform.Identity;
-            SetCounterRotation(_launchButton, vertical ? -headerRotation : 0.0);
-            SetCounterRotation(_collapseButton, vertical ? -headerRotation : 0.0);
+            _header.Padding = vertical
+                ? new Thickness(0, 6, 0, 4)
+                : new Thickness(9, 0, 9, 0);
+
+            _headerGrid.LayoutTransform = Transform.Identity;
+            _launchButton.RenderTransform = Transform.Identity;
+            _collapseButton.RenderTransform = Transform.Identity;
 
             if (!_collapsed)
             {
@@ -2062,9 +2265,76 @@ namespace GhostDesk
             }
         }
 
+        private void ConfigureHeaderGridLayout(bool vertical)
+        {
+            _headerGrid.RowDefinitions.Clear();
+            _headerGrid.ColumnDefinitions.Clear();
+
+            if (vertical)
+            {
+                _headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                _headerGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                _headerGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+                _headerGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                _headerGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+                PlaceGridChild(_titleText, 0, 0, 1, 1);
+                _titleText.TextAlignment = TextAlignment.Center;
+                _titleText.HorizontalAlignment = HorizontalAlignment.Center;
+                _titleText.VerticalAlignment = VerticalAlignment.Top;
+                _titleText.MinWidth = 0;
+                _titleText.MaxWidth = 30;
+                _titleText.Padding = new Thickness(0, 2, 0, 4);
+                _titleText.LineHeight = 16.0;
+                _titleText.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+                _titleText.TextWrapping = TextWrapping.NoWrap;
+                _titleText.TextTrimming = TextTrimming.CharacterEllipsis;
+
+                PlaceGridChild(_headerDragArea, 1, 0, 1, 1);
+
+                PlaceGridChild(_launchButton, 2, 0, 1, 1);
+                _launchButton.HorizontalAlignment = HorizontalAlignment.Center;
+                _launchButton.Margin = new Thickness(0, 2, 0, 2);
+
+                PlaceGridChild(_collapseButton, 3, 0, 1, 1);
+                _collapseButton.HorizontalAlignment = HorizontalAlignment.Center;
+                _collapseButton.Margin = new Thickness(0, 2, 0, 2);
+                return;
+            }
+
+            _headerGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            _headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            _headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            PlaceGridChild(_titleText, 0, 0, 1, 1);
+            _titleText.TextAlignment = TextAlignment.Left;
+            _titleText.HorizontalAlignment = HorizontalAlignment.Left;
+            _titleText.VerticalAlignment = VerticalAlignment.Center;
+            _titleText.MinWidth = 72;
+            _titleText.MaxWidth = 260;
+            _titleText.MaxHeight = double.PositiveInfinity;
+            _titleText.Padding = new Thickness(0, 0, 10, 0);
+            _titleText.LineHeight = double.NaN;
+            _titleText.LineStackingStrategy = LineStackingStrategy.MaxHeight;
+            _titleText.TextWrapping = TextWrapping.NoWrap;
+            _titleText.TextTrimming = TextTrimming.CharacterEllipsis;
+
+            PlaceGridChild(_headerDragArea, 0, 1, 1, 1);
+
+            PlaceGridChild(_launchButton, 0, 2, 1, 1);
+            _launchButton.HorizontalAlignment = HorizontalAlignment.Center;
+            _launchButton.Margin = new Thickness(5, 0, 2, 0);
+
+            PlaceGridChild(_collapseButton, 0, 3, 1, 1);
+            _collapseButton.HorizontalAlignment = HorizontalAlignment.Center;
+            _collapseButton.Margin = new Thickness(2, 0, 2, 0);
+        }
+
         /// <summary>
-        /// 更新收起后竖排标题的 MaxWidth：构造阶段 ActualHeight 为 0 时回退使用 Height/_expandedHeight，
-        /// 并在 SizeChanged 时再次同步，避免启动时竖排长标题被锁死在 48px 截断。
+        /// 更新竖排标题的 MaxHeight（横排恢复 MaxWidth=260）：构造阶段 ActualHeight 为 0 时回退使用 Height/_expandedHeight，
+        /// 并在 SizeChanged 时再次同步，避免长标题撑出分区。
         /// </summary>
         private void UpdateCollapsedTitleMaxWidth()
         {
@@ -2073,17 +2343,20 @@ namespace GhostDesk
                 return;
             }
 
-            bool verticalCollapsed = _collapsed && IsVerticalDock();
-            if (!verticalCollapsed)
+            if (!IsVerticalDock())
             {
                 _titleText.MaxWidth = 260.0;
+                _titleText.MaxHeight = double.PositiveInfinity;
                 return;
             }
 
             double hostHeight = ActualHeight > 1.0
                 ? ActualHeight
                 : (!double.IsNaN(Height) && Height > 1.0 ? Height : _expandedHeight);
-            _titleText.MaxWidth = Math.Max(48.0, hostHeight - _contentPadding.Top - _contentPadding.Bottom - 44.0);
+            double launchReserve = (_launchButton != null && _launchButton.Visibility == Visibility.Visible) ? 30.0 : 0.0;
+            double reserved = _contentPadding.Top + _contentPadding.Bottom + 14.0 + 30.0 + launchReserve;
+            _titleText.MaxWidth = 30.0;
+            _titleText.MaxHeight = Math.Max(32.0, hostHeight - reserved);
         }
 
         private void ConfigureDockStructure(
@@ -2128,8 +2401,6 @@ namespace GhostDesk
                     : new Thickness(0, 0, 6, 0);
 
                 PlaceGridChild(_itemsScroll, 0, right ? 0 : 1, 2, 1);
-                PlaceGridChild(_resizeGrip, 0, right ? 0 : 1, 2, 1);
-                ConfigureResizeGrip(vertical, bottom, right);
                 return;
             }
 
@@ -2155,29 +2426,6 @@ namespace GhostDesk
                 : new Thickness(0, 0, 0, 6);
 
             PlaceGridChild(_itemsScroll, bottom ? 0 : 1, 0, 1, 2);
-            PlaceGridChild(_resizeGrip, bottom ? 0 : 1, 0, 1, 2);
-            ConfigureResizeGrip(vertical, bottom, right);
-        }
-
-        private void ConfigureResizeGrip(bool vertical, bool bottom, bool right)
-        {
-            bool alignLeft = vertical && right;
-            bool alignTop = !vertical && bottom;
-
-            _resizeGrip.HorizontalAlignment = alignLeft
-                ? HorizontalAlignment.Left
-                : HorizontalAlignment.Right;
-            _resizeGrip.VerticalAlignment = alignTop
-                ? VerticalAlignment.Top
-                : VerticalAlignment.Bottom;
-            _resizeGrip.Margin = new Thickness(
-                alignLeft ? 1 : 0,
-                alignTop ? 1 : 0,
-                alignLeft ? 0 : 1,
-                alignTop ? 0 : 1);
-            _resizeGrip.Cursor = alignLeft || alignTop
-                ? Cursors.SizeNESW
-                : Cursors.SizeNWSE;
         }
 
         private static void PlaceGridChild(
@@ -2256,7 +2504,7 @@ namespace GhostDesk
                 _modalDialogDepth > 0 ||
                 HasOpenContextMenu ||
                 _moving ||
-                _resizeGrip.IsDragging)
+                IsResizing)
             {
                 _outsideTicks = 0;
                 return;
@@ -4778,58 +5026,176 @@ namespace GhostDesk
             NotifyChanged();
         }
 
+        internal static Rect ComputeResizedRect(
+            Rect startRect,
+            double dx,
+            double dy,
+            ResizeEdgeFlags edges,
+            Rect workspace)
+        {
+            const double minWidth = 96.0;
+            const double minHeight = 72.0;
+
+            double left = startRect.Left;
+            double top = startRect.Top;
+            double right = startRect.Right;
+            double bottom = startRect.Bottom;
+            bool hasWork = !workspace.IsEmpty && workspace.Width > 0.0 && workspace.Height > 0.0;
+
+            if ((edges & ResizeEdgeFlags.Left) != 0)
+            {
+                double newWidth = Math.Max(minWidth, startRect.Width - dx);
+                left = right - newWidth;
+                if (hasWork && left < workspace.Left)
+                {
+                    left = workspace.Left;
+                    newWidth = Math.Max(minWidth, right - left);
+                    left = right - newWidth;
+                }
+            }
+            else if ((edges & ResizeEdgeFlags.Right) != 0)
+            {
+                double newWidth = Math.Max(minWidth, startRect.Width + dx);
+                if (hasWork && left + newWidth > workspace.Right)
+                {
+                    newWidth = Math.Max(minWidth, workspace.Right - left);
+                }
+                right = left + newWidth;
+            }
+
+            if ((edges & ResizeEdgeFlags.Top) != 0)
+            {
+                double newHeight = Math.Max(minHeight, startRect.Height - dy);
+                top = bottom - newHeight;
+                if (hasWork && top < workspace.Top)
+                {
+                    top = workspace.Top;
+                    newHeight = Math.Max(minHeight, bottom - top);
+                    top = bottom - newHeight;
+                }
+            }
+            else if ((edges & ResizeEdgeFlags.Bottom) != 0)
+            {
+                double newHeight = Math.Max(minHeight, startRect.Height + dy);
+                if (hasWork && top + newHeight > workspace.Bottom)
+                {
+                    newHeight = Math.Max(minHeight, workspace.Bottom - top);
+                }
+                bottom = top + newHeight;
+            }
+
+            return new Rect(left, top, Math.Max(minWidth, right - left), Math.Max(minHeight, bottom - top));
+        }
+
+        private Point GetCursorInParentCanvas()
+        {
+            Point screen = GetCursorScreenPoint();
+            Canvas parent = Parent as Canvas;
+            if (parent != null)
+            {
+                try
+                {
+                    return parent.PointFromScreen(screen);
+                }
+                catch
+                {
+                }
+            }
+
+            return screen;
+        }
+
         private void Resize_DragStarted(object sender, DragStartedEventArgs e)
         {
+            Thumb thumb = sender as Thumb;
+            ResizeEdgeFlags edges = thumb != null && thumb.Tag is ResizeEdgeFlags
+                ? (ResizeEdgeFlags)thumb.Tag
+                : (ResizeEdgeFlags.Right | ResizeEdgeFlags.Bottom);
+
+            double left = Canvas.GetLeft(this);
+            if (double.IsNaN(left))
+            {
+                left = _model.X;
+            }
+            double top = Canvas.GetTop(this);
+            if (double.IsNaN(top))
+            {
+                top = _model.Y;
+            }
+            double width = double.IsNaN(Width) || Width <= 0 ? ActualWidth : Width;
+            double height = double.IsNaN(Height) || Height <= 0 ? ActualHeight : Height;
+            if (width <= 0)
+            {
+                width = _model.Width;
+            }
+            if (height <= 0)
+            {
+                height = _model.Height;
+            }
+
+            _resizing = true;
+            _activeResizeEdges = edges;
+            _resizeStartRect = new Rect(left, top, Math.Max(96.0, width), Math.Max(72.0, height));
+            _resizeStartCursorInCanvas = GetCursorInParentCanvas();
             SetInteraction(true);
         }
 
         private void Resize_DragDelta(object sender, DragDeltaEventArgs e)
         {
-            double horizontalChange = e.HorizontalChange;
-            double verticalChange = e.VerticalChange;
-            bool bottom =
-                string.Equals(_model.DockEdge, RegionConfig.DockBottom, StringComparison.Ordinal);
-            bool right =
-                string.Equals(_model.DockEdge, RegionConfig.DockRight, StringComparison.Ordinal);
-
-            if (bottom)
+            if (!_resizing || _activeResizeEdges == ResizeEdgeFlags.None)
             {
-                verticalChange = -verticalChange;
-            }
-            if (right)
-            {
-                horizontalChange = -horizontalChange;
+                return;
             }
 
-            double width = Width + horizontalChange;
-            double height = Height + verticalChange;
-            if (width < 96)
-            {
-                width = 96;
-            }
-            if (height < 72)
-            {
-                height = 72;
-            }
+            Point cursor = GetCursorInParentCanvas();
+            double dx = cursor.X - _resizeStartCursorInCanvas.X;
+            double dy = cursor.Y - _resizeStartCursorInCanvas.Y;
+
+            Rect workspace;
+            TryGetWorkspace(out workspace);
+            Rect next = ComputeResizedRect(_resizeStartRect, dx, dy, _activeResizeEdges, workspace);
 
             if (_sizeSnapProvider != null)
             {
-                Size snapped = _sizeSnapProvider(this, width, height);
-                width = Math.Max(96.0, snapped.Width);
-                height = Math.Max(72.0, snapped.Height);
+                Size snapped = _sizeSnapProvider(this, next.Width, next.Height);
+                bool moveX = (_activeResizeEdges & ResizeEdgeFlags.Left) != 0 ||
+                    (_activeResizeEdges & ResizeEdgeFlags.Right) != 0;
+                bool moveY = (_activeResizeEdges & ResizeEdgeFlags.Top) != 0 ||
+                    (_activeResizeEdges & ResizeEdgeFlags.Bottom) != 0;
+
+                double snappedW = moveX ? Math.Max(96.0, snapped.Width) : next.Width;
+                double snappedH = moveY ? Math.Max(72.0, snapped.Height) : next.Height;
+                double snappedLeft = (_activeResizeEdges & ResizeEdgeFlags.Left) != 0
+                    ? _resizeStartRect.Right - snappedW
+                    : next.Left;
+                double snappedTop = (_activeResizeEdges & ResizeEdgeFlags.Top) != 0
+                    ? _resizeStartRect.Bottom - snappedH
+                    : next.Top;
+                next = new Rect(snappedLeft, snappedTop, snappedW, snappedH);
             }
 
-            Width = width;
-            Height = height;
-            _model.Width = width;
-            _model.Height = height;
-            _expandedWidth = width;
-            _expandedHeight = height;
+            Width = next.Width;
+            Height = next.Height;
+            _model.Width = next.Width;
+            _model.Height = next.Height;
+            _expandedWidth = next.Width;
+            _expandedHeight = next.Height;
+
+            if ((_activeResizeEdges & ResizeEdgeFlags.Left) != 0 ||
+                (_activeResizeEdges & ResizeEdgeFlags.Top) != 0)
+            {
+                ApplyPosition(next.Left, next.Top);
+            }
+
+            UpdateCollapsedTitleMaxWidth();
             NotifyLayoutChanged();
         }
 
         private void Resize_DragCompleted(object sender, DragCompletedEventArgs e)
         {
+            _resizing = false;
+            _activeResizeEdges = ResizeEdgeFlags.None;
+
             if (_resizeEndedCallback != null)
             {
                 _resizeEndedCallback(this);
@@ -4860,7 +5226,7 @@ namespace GhostDesk
 
         private void Region_MouseLeave(object sender, MouseEventArgs e)
         {
-            if (!_moving && !_resizeGrip.IsDragging)
+            if (!_moving && !IsResizing)
             {
                 SetHover(false);
             }
@@ -5211,7 +5577,7 @@ namespace GhostDesk
                 !control.Model.IsGroup ||
                 _internalDragActive ||
                 _moving ||
-                (_resizeGrip != null && _resizeGrip.IsDragging) ||
+                IsResizing ||
                 _renameBox != null ||
                 HasOpenContextMenu ||
                 _collapsed)
@@ -5264,7 +5630,7 @@ namespace GhostDesk
                 !target.Model.IsGroup ||
                 _internalDragActive ||
                 _moving ||
-                (_resizeGrip != null && _resizeGrip.IsDragging) ||
+                IsResizing ||
                 _renameBox != null ||
                 HasOpenContextMenu ||
                 _collapsed ||
