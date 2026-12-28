@@ -74,6 +74,8 @@ namespace GhostDesk
             "M 3,3 L 10.5,3 L 10.5,10.5 L 3,10.5 Z M 13.5,3 L 21,3 L 21,8.5 L 13.5,8.5 Z M 13.5,11.5 L 21,11.5 L 21,21 L 13.5,21 Z M 3,13.5 L 10.5,13.5 L 10.5,21 L 3,21 Z";
         private const string IconAppearancePath =
             "M 12,2 L 14.3,8.7 L 21,11 L 14.3,13.3 L 12,20 L 9.7,13.3 L 3,11 L 9.7,8.7 Z M 19,2 L 19.9,4.1 L 22,5 L 19.9,5.9 L 19,8 L 18.1,5.9 L 16,5 L 18.1,4.1 Z";
+        private const string IconDockPath =
+            "M 3,3 L 21,3 L 21,5.2 L 3,5.2 Z M 3,18.8 L 21,18.8 L 21,21 L 3,21 Z M 4.5,7.8 L 10.5,7.8 L 10.5,16.2 L 4.5,16.2 Z M 13.5,7.8 L 19.5,7.8 L 19.5,16.2 L 13.5,16.2 Z";
         private const string IconStealthPath =
             "M 12,5 C 7,5 2.7,8.1 1,12.5 C 2.7,16.9 7,20 12,20 C 17,20 21.3,16.9 23,12.5 C 21.3,8.1 17,5 12,5 Z M 12,17 C 9.5,17 7.5,15 7.5,12.5 C 7.5,10 9.5,8 12,8 C 14.5,8 16.5,10 16.5,12.5 C 16.5,15 14.5,17 12,17 Z M 12,10 C 10.6,10 9.5,11.1 9.5,12.5 C 9.5,13.9 10.6,15 12,15 C 13.4,15 14.5,13.9 14.5,12.5 C 14.5,11.1 13.4,10 12,10 Z";
         private const string IconLaunchPath =
@@ -415,7 +417,8 @@ namespace GhostDesk
             StackPanel nav = new StackPanel();
             nav.Children.Add(CreateNavGroupLabel("桌面与视觉", true));
             nav.Children.Add(CreateNavButton("分区管理", "regions", IconRegionsPath, true));
-            nav.Children.Add(CreateNavButton("外观与贴边", "appearance", IconAppearancePath, false));
+            nav.Children.Add(CreateNavButton("外观材质", "appearance", IconAppearancePath, false));
+            nav.Children.Add(CreateNavButton("贴边与磁吸", "dock", IconDockPath, false));
             nav.Children.Add(CreateNavButton("隐身与交互", "settings", IconStealthPath, false));
 
             nav.Children.Add(CreateNavGroupLabel("效率与自动化", false));
@@ -891,9 +894,16 @@ namespace GhostDesk
             else if (string.Equals(page, "appearance", StringComparison.Ordinal))
             {
                 _pageCategory.Text = "桌面与视觉";
-                _pageTitle.Text = "外观与贴边";
-                _pageSubtitle.Text = "定制全局玻璃质感、阴影描边以及屏幕边缘吸附与安全边距";
+                _pageTitle.Text = "外观材质";
+                _pageSubtitle.Text = "定制全局玻璃质感、通透度、底色深浅与高光投影效果";
                 _pageHost.Content = WrapPageContainer(BuildAppearancePage());
+            }
+            else if (string.Equals(page, "dock", StringComparison.Ordinal))
+            {
+                _pageCategory.Text = "桌面与视觉";
+                _pageTitle.Text = "贴边与磁吸";
+                _pageSubtitle.Text = "配置分区边缘磁吸对齐、对齐参考线以及屏幕四边贴靠灵敏度与安全留白";
+                _pageHost.Content = WrapPageContainer(BuildDockPage());
             }
             else if (string.Equals(page, "settings", StringComparison.Ordinal))
             {
@@ -1376,7 +1386,7 @@ namespace GhostDesk
         }
 
         // =====================================================================
-        // 2. 外观与贴边页 (appearance)
+        // 2. 外观材质页 (appearance)
         // =====================================================================
 
         private UIElement BuildAppearancePage()
@@ -1387,7 +1397,7 @@ namespace GhostDesk
 
             if (MaterialUiEnabled)
             {
-                Border matCard = CreateSectionCard(new Thickness(0, 0, 0, 14), new Thickness(18, 16, 18, 18));
+                Border matCard = CreateSectionCard(new Thickness(0), new Thickness(18, 16, 18, 18));
                 StackPanel matStack = new StackPanel();
 
                 Grid matHeader = new Grid();
@@ -1487,40 +1497,82 @@ namespace GhostDesk
                 UpdateMaterialLivePreview();
             }
 
-            // 吸附、对齐线与安全边距卡片
-            Border dockCard = CreateSectionCard(new Thickness(0), new Thickness(18, 16, 18, 18));
-            StackPanel dockStack = new StackPanel();
+            return page;
+        }
 
-            TextBlock dockTitle = GlassTheme.CreateText("边缘贴靠、磁吸与安全边距", 14.5, false);
-            dockTitle.FontWeight = FontWeights.SemiBold;
-            dockStack.Children.Add(dockTitle);
+        // =====================================================================
+        // 3. 贴边与磁吸页 (dock)
+        // =====================================================================
 
-            TextBlock dockSub = GlassTheme.CreateText(
-                "配置拖动分区时的磁吸参考体验，以及屏幕四边为桌面挂件预留的安全留白（拖动时按住 Alt 可临时跳过贴边）",
+        private UIElement BuildDockPage()
+        {
+            StackPanel page = new StackPanel();
+
+            // 卡片 1：拖动磁吸与对齐辅助线
+            Border snapCard = CreateSectionCard(new Thickness(0, 0, 0, 14), new Thickness(18, 16, 18, 16));
+            StackPanel snapStack = new StackPanel();
+
+            TextBlock snapTitle = GlassTheme.CreateText("拖动磁吸与对齐辅助线", 14.5, false);
+            snapTitle.FontWeight = FontWeights.SemiBold;
+            snapStack.Children.Add(snapTitle);
+
+            TextBlock snapSub = GlassTheme.CreateText(
+                "拖动或调整分区尺寸时的吸附对齐体验（拖动时按住 Ctrl 可成组联动相邻分区，按住 Alt 可临时跳过贴边）",
                 11.5,
                 true);
-            dockSub.Margin = new Thickness(0, 3, 0, 14);
-            dockSub.TextWrapping = TextWrapping.Wrap;
-            dockStack.Children.Add(dockSub);
+            snapSub.Margin = new Thickness(0, 3, 0, 12);
+            snapSub.TextWrapping = TextWrapping.Wrap;
+            snapStack.Children.Add(snapSub);
 
             _enableSnapCheck = CreateSwitch(_config.EnableSnap == true, EnableSnap_Changed);
-            dockStack.Children.Add(CreateSettingToggleRow(
+            snapStack.Children.Add(CreateSettingToggleRow(
                 "分区边缘磁吸对齐",
                 "拖动分区靠近相邻分区时自动吸附对齐并留出整齐间距（按住 Ctrl 拖动可成组联动相邻分区）",
                 _enableSnapCheck));
 
-            dockStack.Children.Add(CreateRowDivider());
+            snapStack.Children.Add(CreateRowDivider());
 
             _enableGuidesCheck = CreateSwitch(_config.EnableGuides != false, EnableGuides_Changed);
-            dockStack.Children.Add(CreateSettingToggleRow(
+            snapStack.Children.Add(CreateSettingToggleRow(
                 "显示对齐参考线",
                 "拖动或调整分区尺寸时，实时绘制与其他分区的边缘对齐辅助线",
                 _enableGuidesCheck));
 
-            dockStack.Children.Add(CreateRowDivider());
+            snapCard.Child = snapStack;
+            page.Children.Add(snapCard);
+
+            // 卡片 2：边缘贴靠与安全边距
+            Border dockCard = CreateSectionCard(new Thickness(0), new Thickness(18, 16, 18, 18));
+            StackPanel dockStack = new StackPanel();
+
+            Grid dockHeader = new Grid();
+            dockHeader.Margin = new Thickness(0, 0, 0, 14);
+            dockHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            dockHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            StackPanel dockTitleStack = new StackPanel();
+            TextBlock dockTitle = GlassTheme.CreateText("边缘贴靠与安全边距", 14.5, false);
+            dockTitle.FontWeight = FontWeights.SemiBold;
+            dockTitleStack.Children.Add(dockTitle);
+
+            TextBlock dockSub = GlassTheme.CreateText(
+                "调节屏幕四边自动贴靠的触发灵敏度，以及为桌面挂件或任务栏预留的安全留白",
+                11.5,
+                true);
+            dockSub.Margin = new Thickness(0, 3, 0, 0);
+            dockSub.TextWrapping = TextWrapping.Wrap;
+            dockTitleStack.Children.Add(dockSub);
+            Grid.SetColumn(dockTitleStack, 0);
+            dockHeader.Children.Add(dockTitleStack);
+
+            Button resetDock = CreateCompactButton("恢复默认", ButtonKind.Ghost);
+            resetDock.Click += ResetDockSettings_Click;
+            Grid.SetColumn(resetDock, 1);
+            dockHeader.Children.Add(resetDock);
+            dockStack.Children.Add(dockHeader);
 
             Grid dockGrid = CreateTwoColumnParameterGrid();
-            dockGrid.Margin = new Thickness(0, 4, 0, 0);
+            dockGrid.Margin = new Thickness(0, 2, 0, 0);
 
             _edgeDockBandBox = CreateNumberBox(
                 _config.GetEdgeDockBand(), 0, 240, 1, EdgeDockBand_Changed);
@@ -4919,6 +4971,38 @@ namespace GhostDesk
         {
             SyncSliderFromBox(_edgeDockBandSlider, _edgeDockBandBox, 0, 240);
             ApplyDockValuesFromControls();
+        }
+
+        private void ResetDockSettings_Click(object sender, RoutedEventArgs e)
+        {
+            _config.EdgeDockBand = AppConfig.DefaultEdgeDockBand;
+            _config.SafeInsetTop = 0;
+            _config.SafeInsetBottom = 0;
+            _config.SafeInsetLeft = 0;
+            _config.SafeInsetRight = 0;
+
+            _dockSyncBusy = true;
+            try
+            {
+                if (_edgeDockBandSlider != null) _edgeDockBandSlider.Value = AppConfig.DefaultEdgeDockBand;
+                if (_edgeDockBandBox != null) _edgeDockBandBox.Text = AppConfig.DefaultEdgeDockBand.ToString();
+                if (_safeTopSlider != null) _safeTopSlider.Value = 0;
+                if (_safeTopBox != null) _safeTopBox.Text = "0";
+                if (_safeBottomSlider != null) _safeBottomSlider.Value = 0;
+                if (_safeBottomBox != null) _safeBottomBox.Text = "0";
+                if (_safeSideSlider != null) _safeSideSlider.Value = 0;
+                if (_safeSideBox != null) _safeSideBox.Text = "0";
+            }
+            finally
+            {
+                _dockSyncBusy = false;
+            }
+
+            ConfigStore.Save(_config);
+            if (_desktop != null)
+            {
+                _desktop.ApplyDockSettings();
+            }
         }
 
         private void SafeInset_Changed(object sender, RoutedEventArgs e)
