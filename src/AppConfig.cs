@@ -1621,17 +1621,6 @@ namespace GhostDesk
                 region.MaterialTint = ClampNullable(region.MaterialTint);
                 region.MaterialBorder = ClampNullable(region.MaterialBorder);
                 region.MaterialShadow = ClampNullable(region.MaterialShadow);
-                // 旧版本把「固定四边」写在 DockAnchor 里，这里迁移成标题朝向，位置交还给自动贴边
-                if (region.DockAnchor != RegionConfig.DockAnchorFree &&
-                    region.DockAnchor != RegionConfig.DockAnchorAuto)
-                {
-                    if (string.IsNullOrEmpty(region.TitleSide))
-                    {
-                        region.TitleSide = region.DockAnchor;
-                    }
-
-                    region.DockAnchor = RegionConfig.DockAnchorAuto;
-                }
                 if (string.IsNullOrEmpty(region.DockEdge))
                 {
                     region.DockOrder = 0;
@@ -2131,6 +2120,7 @@ namespace GhostDesk
 
             string value = anchor.Trim().ToLowerInvariant();
             if (value == RegionConfig.DockAnchorAuto ||
+                value == RegionConfig.DockAnchorFree ||
                 value == RegionConfig.DockTop ||
                 value == RegionConfig.DockBottom ||
                 value == RegionConfig.DockLeft ||
@@ -2139,7 +2129,6 @@ namespace GhostDesk
                 return value;
             }
 
-            // 「不贴边」已取消，旧配置统一回到自动判断
             return RegionConfig.DockAnchorAuto;
         }
 

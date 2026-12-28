@@ -1119,6 +1119,8 @@ namespace GhostDesk
             AddDockAnchorOption(dock, "固定在下边", RegionConfig.DockBottom);
             AddDockAnchorOption(dock, "固定在左边", RegionConfig.DockLeft);
             AddDockAnchorOption(dock, "固定在右边", RegionConfig.DockRight);
+            dock.Items.Add(new Separator());
+            AddDockAnchorOption(dock, "不贴边（自由停放）", RegionConfig.DockAnchorFree);
             menu.Items.Add(dock);
             menu.Opened += delegate { RefreshDockAnchorChecks(dock); };
 
@@ -1133,7 +1135,7 @@ namespace GhostDesk
 
             MenuItem layoutFree = new MenuItem
             {
-                Header = "自由摆放（随拖随放）",
+                Header = "固定摆放（随拖随放）",
                 IsCheckable = true
             };
             layoutFree.Click += delegate { SetIconLayoutMode(RegionConfig.LayoutFree); };
@@ -1303,8 +1305,8 @@ namespace GhostDesk
         }
 
         /// <summary>
-        /// 「固定在上/下/左/右」只改变标题栏朝向，不移动分区位置；
-        /// 「自动判断」标题跟随贴边方向；「不贴边（自由摆放）」位置完全自由。
+        /// 「自动判断」按拖放位置自动贴边并跟随标题朝向；
+        /// 「固定在上/下/左/右」真正贴靠到对应边；「不贴边」彻底自由停放。
         /// </summary>
         private void DockAnchor_Click(object sender, RoutedEventArgs e)
         {
@@ -1314,18 +1316,27 @@ namespace GhostDesk
                 return;
             }
 
-            string value = (option.Tag as string) ?? RegionConfig.DockAnchorAuto;
-            bool positionChanged = false;
+            string value = ConfigStore.NormalizeDockAnchor(option.Tag as string);
+            double previousWidth = double.IsNaN(Width) || Width <= 0 ? ActualWidth : Width;
+            double previousHeight = double.IsNaN(Height) || Height <= 0 ? ActualHeight : Height;
 
             if (string.Equals(value, RegionConfig.DockAnchorAuto, StringComparison.Ordinal))
             {
-                _model.TitleSide = "";
                 _model.DockAnchor = RegionConfig.DockAnchorAuto;
-                positionChanged = true;
+                _model.TitleSide = "";
+            }
+            else if (string.Equals(value, RegionConfig.DockAnchorFree, StringComparison.Ordinal))
+            {
+                _model.DockAnchor = RegionConfig.DockAnchorFree;
+                _model.TitleSide = "";
+                _model.DockEdge = RegionConfig.DockNone;
+                _model.DockOrder = 0;
             }
             else
             {
-                _model.TitleSide = ConfigStore.NormalizeTitleSide(value);
+                _model.DockAnchor = value;
+                _model.TitleSide = value;
+                _model.DockEdge = value;
             }
 
             MenuItem parent = option.Parent as MenuItem;
@@ -1345,9 +1356,13 @@ namespace GhostDesk
                 Height = _expandedHeight;
             }
 
-            if (positionChanged && _dockAnchorChangedCallback != null)
+            if (_dockAnchorChangedCallback != null)
             {
                 _dockAnchorChangedCallback(this);
+            }
+            else
+            {
+                KeepDockedEdgeAfterResize(previousWidth, previousHeight);
             }
 
             NotifyLayoutChanged();
@@ -1361,7 +1376,7 @@ namespace GhostDesk
                 return;
             }
 
-            string titleSide = ConfigStore.NormalizeTitleSide(_model.TitleSide);
+            string anchor = ConfigStore.NormalizeDockAnchor(_model.DockAnchor);
 
             foreach (object entry in dock.Items)
             {
@@ -1371,15 +1386,8 @@ namespace GhostDesk
                     continue;
                 }
 
-                string value = (option.Tag as string) ?? RegionConfig.DockAnchorAuto;
-                bool isChecked = string.Equals(
-                    value,
-                    RegionConfig.DockAnchorAuto,
-                    StringComparison.Ordinal)
-                    ? titleSide.Length == 0
-                    : string.Equals(titleSide, value, StringComparison.Ordinal);
-
-                option.IsChecked = isChecked;
+                string value = ConfigStore.NormalizeDockAnchor(option.Tag as string);
+                option.IsChecked = string.Equals(anchor, value, StringComparison.Ordinal);
             }
         }        private sealed class WindowOwnerHandle : System.Windows.Forms.IWin32Window
         {
@@ -1837,6 +1845,12 @@ namespace GhostDesk
         /// </summary>
         private void KeepDockedEdgeAfterResize(double previousWidth, double previousHeight)
         {
+            string anchor = ConfigStore.NormalizeDockAnchor(_model.DockAnchor);
+            if (string.Equals(anchor, RegionConfig.DockAnchorFree, StringComparison.Ordinal))
+            {
+                return;
+            }
+
             Rect work;
             if (!TryGetWorkspace(out work) || previousWidth <= 0.0 || previousHeight <= 0.0)
             {
@@ -1855,11 +1869,20 @@ namespace GhostDesk
                 top = _model.Y;
             }
 
-            const double band = 24.0;
-            bool anchorLeft = Math.Abs(left - work.Left) <= band;
-            bool anchorRight = Math.Abs(left + previousWidth - work.Right) <= band;
-            bool anchorTop = Math.Abs(top - work.Top) <= band;
-            bool anchorBottom = Math.Abs(top + previousHeight - work.Bottom) <= band;
+            string dockEdge = (_model.DockEdge ?? "").Trim().ToLowerInvariant();
+            bool anchorLeft = string.Equals(dockEdge, RegionConfig.DockLeft, StringComparison.Ordinal);
+            bool anchorRight = string.Equals(dockEdge, RegionConfig.DockRight, StringComparison.Ordinal);
+            bool anchorTop = string.Equals(dockEdge, RegionConfig.DockTop, StringComparison.Ordinal);
+            bool anchorBottom = string.Equals(dockEdge, RegionConfig.DockBottom, StringComparison.Ordinal);
+
+            if (!anchorLeft && !anchorRight && !anchorTop && !anchorBottom)
+            {
+                const double band = 8.0;
+                anchorLeft = Math.Abs(left - work.Left) <= band;
+                anchorRight = Math.Abs(left + previousWidth - work.Right) <= band;
+                anchorTop = Math.Abs(top - work.Top) <= band;
+                anchorBottom = Math.Abs(top + previousHeight - work.Bottom) <= band;
+            }
 
             if (!anchorLeft && !anchorRight && !anchorTop && !anchorBottom)
             {
@@ -5835,50 +5858,61 @@ namespace GhostDesk
                     }
                 }
             }
+            else if (!enteringFree && _model.IsFreeLayout)
+            {
+                // 从「固定摆放」切回「自动排序」时按当前视觉顺序解除全部固定。
+                SortItemsByVisualOrderAndClearCustomPositions();
+            }
 
             _model.IconLayoutMode = normalized;
             RefreshItems();
             NotifyChanged();
         }
 
+        private void SortItemsByVisualOrderAndClearCustomPositions()
+        {
+            if (_model.Items == null || _model.Items.Count == 0)
+            {
+                return;
+            }
+
+            double hostWidth = GetEffectiveItemsHostWidth();
+            int columns = RegionItemsPanel.GetColumnCount(hostWidth);
+            List<Rect> rects = RegionItemsPanel.ComputeLayoutRects(_model.Items, hostWidth);
+            List<KeyValuePair<int, int>> indexed = new List<KeyValuePair<int, int>>(_model.Items.Count);
+            for (int i = 0; i < _model.Items.Count; i++)
+            {
+                int rank = i < rects.Count
+                    ? RegionItemsPanel.GetCellRank(rects[i], columns)
+                    : i;
+                indexed.Add(new KeyValuePair<int, int>(rank, i));
+            }
+
+            indexed.Sort(delegate(KeyValuePair<int, int> a, KeyValuePair<int, int> b)
+            {
+                int cmp = a.Key.CompareTo(b.Key);
+                return cmp != 0 ? cmp : a.Value.CompareTo(b.Value);
+            });
+
+            List<DesktopItem> reordered = new List<DesktopItem>(_model.Items.Count);
+            for (int i = 0; i < indexed.Count; i++)
+            {
+                DesktopItem item = _model.Items[indexed[i].Value];
+                if (item != null)
+                {
+                    item.ClearCustomPosition();
+                }
+                reordered.Add(item);
+            }
+
+            _model.Items.Clear();
+            _model.Items.AddRange(reordered);
+        }
+
         internal void TidyAutoSortItems()
         {
             _model.IconLayoutMode = RegionConfig.LayoutAuto;
-            if (_model.Items != null && _model.Items.Count > 0)
-            {
-                double hostWidth = GetEffectiveItemsHostWidth();
-                int columns = RegionItemsPanel.GetColumnCount(hostWidth);
-                List<Rect> rects = RegionItemsPanel.ComputeLayoutRects(_model.Items, hostWidth);
-                List<KeyValuePair<int, int>> indexed = new List<KeyValuePair<int, int>>(_model.Items.Count);
-                for (int i = 0; i < _model.Items.Count; i++)
-                {
-                    int rank = i < rects.Count
-                        ? RegionItemsPanel.GetCellRank(rects[i], columns)
-                        : i;
-                    indexed.Add(new KeyValuePair<int, int>(rank, i));
-                }
-
-                indexed.Sort(delegate(KeyValuePair<int, int> a, KeyValuePair<int, int> b)
-                {
-                    int cmp = a.Key.CompareTo(b.Key);
-                    return cmp != 0 ? cmp : a.Value.CompareTo(b.Value);
-                });
-
-                List<DesktopItem> reordered = new List<DesktopItem>(_model.Items.Count);
-                for (int i = 0; i < indexed.Count; i++)
-                {
-                    DesktopItem item = _model.Items[indexed[i].Value];
-                    if (item != null)
-                    {
-                        item.ClearCustomPosition();
-                    }
-                    reordered.Add(item);
-                }
-
-                _model.Items.Clear();
-                _model.Items.AddRange(reordered);
-            }
-
+            SortItemsByVisualOrderAndClearCustomPositions();
             RefreshItems();
             NotifyChanged();
         }

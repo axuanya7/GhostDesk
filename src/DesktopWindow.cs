@@ -57,6 +57,7 @@ namespace GhostDesk
         private RegionControl _primaryMovingRegion;
         private Point _lastGroupPrimaryPosition;
         private Point _groupMoveOriginPrimaryPosition;
+        private bool _hasActiveRegionMoveOrigin;
         private DateTime _lastDebugLogUtc = DateTime.MinValue;
         private readonly Dictionary<uint, ProcessNameCacheEntry> _processNameCache =
             new Dictionary<uint, ProcessNameCacheEntry>();
@@ -342,7 +343,8 @@ namespace GhostDesk
         {
             _movingGroup.Clear();
             _primaryMovingRegion = region;
-            if (IsSnapEnabled())
+            _hasActiveRegionMoveOrigin = true;
+            if (IsSnapEnabled() && IsCtrlPressed())
             {
                 BuildConnectedMoveGroup(region, _movingGroup);
             }
@@ -366,7 +368,7 @@ namespace GhostDesk
             {
                 double guidedX = desiredX;
                 double guidedY = desiredY;
-                ApplyMoveGuides(region, ref guidedX, ref guidedY);
+                ApplyMoveGuides(region, ref guidedX, ref guidedY, true, true);
                 region.ApplyPosition(guidedX, guidedY);
                 ClampMovingGroupToWorkArea();
                 return;
@@ -380,22 +382,18 @@ namespace GhostDesk
 
             Point desired = new Point(desiredX, desiredY);
             Point snapped;
-            RegionControl attach;
-            SnapPrimaryToGroup(region, desired, out snapped, out attach);
+            bool snappedX;
+            bool snappedY;
+            SnapPrimaryToGroup(region, desired, out snapped, out snappedX, out snappedY);
 
             double snapGuideX = snapped.X;
             double snapGuideY = snapped.Y;
-            ApplyMoveGuides(region, ref snapGuideX, ref snapGuideY);
+            ApplyMoveGuides(region, ref snapGuideX, ref snapGuideY, !snappedX, !snappedY);
             snapped = new Point(snapGuideX, snapGuideY);
 
             double deltaX = snapped.X - _lastGroupPrimaryPosition.X;
             double deltaY = snapped.Y - _lastGroupPrimaryPosition.Y;
             MoveGroupBy(deltaX, deltaY);
-
-            if (attach != null && !_movingGroup.Contains(attach))
-            {
-                _movingGroup.Add(attach);
-            }
 
             _lastGroupPrimaryPosition = GetRegionPosition(region);
         }
@@ -406,6 +404,7 @@ namespace GhostDesk
             {
                 ApplyMovingGroupPlacement(region);
                 _primaryMovingRegion = null;
+                _hasActiveRegionMoveOrigin = false;
                 _movingGroup.Clear();
                 PersistConfigChange();
                 ClearGuides();
@@ -417,62 +416,19 @@ namespace GhostDesk
         {
             if (region == null || _movingGroup.Count <= 1)
             {
-                ApplyDockPlacement(region);
+                ApplyDockPlacement(region, true);
                 return;
             }
 
-            string targetEdge = ResolvePlacementEdge(region, true);
-            HashSet<string> previousEdges = new HashSet<string>(StringComparer.Ordinal);
+            // 按住 Ctrl 主动成组平移：绝不强行把横排掰竖排或竖排掰横排，仅夹回工作区并各自按设置贴边。
+            ClampMovingGroupToWorkArea();
             foreach (RegionControl movingRegion in _movingGroup)
             {
-                string previousEdge = NormalizeDockEdge(movingRegion.Model.DockEdge);
-                if (!string.IsNullOrEmpty(previousEdge))
+                if (movingRegion != null)
                 {
-                    previousEdges.Add(previousEdge);
+                    ApplyDockPlacement(movingRegion, true);
                 }
             }
-
-            bool keepRowAtSide = false;
-            if (string.IsNullOrEmpty(targetEdge) ||
-                !TryPrepareMovingGroupForDock(targetEdge, out keepRowAtSide))
-            {
-                ClearMovingGroupDockState();
-                ClampMovingGroupToWorkArea();
-                return;
-            }
-
-            if (keepRowAtSide)
-            {
-                ClearMovingGroupDockState();
-                foreach (string previousEdge in previousEdges)
-                {
-                    ApplyDockLayout(previousEdge);
-                }
-                AlignMovingGroupRowToDockEdge(targetEdge);
-                return;
-            }
-
-            foreach (RegionControl movingRegion in _movingGroup)
-            {
-                movingRegion.Model.DockEdge = targetEdge;
-            }
-
-            AssignDockOrdersByCurrentPosition(targetEdge);
-
-            foreach (RegionControl movingRegion in _movingGroup)
-            {
-                movingRegion.RefreshDockLayout();
-            }
-
-            foreach (string previousEdge in previousEdges)
-            {
-                if (!string.Equals(previousEdge, targetEdge, StringComparison.Ordinal))
-                {
-                    ApplyDockLayout(previousEdge);
-                }
-            }
-
-            ApplyDockLayout(targetEdge);
         }
 
         private bool TryPrepareMovingGroupForDock(
@@ -837,11 +793,16 @@ namespace GhostDesk
                 return;
             }
 
-            ApplyDockPlacement(region);
+            ApplyDockPlacement(region, false);
             PersistConfigChange();
         }
 
         private void ApplyDockPlacement(RegionControl region)
+        {
+            ApplyDockPlacement(region, false);
+        }
+
+        private void ApplyDockPlacement(RegionControl region, bool isFromDrag)
         {
             if (region == null)
             {
@@ -850,14 +811,20 @@ namespace GhostDesk
 
             NormalizeRegionDock(region.Model);
             string previousEdge = region.Model.DockEdge;
-            string targetEdge = ResolvePlacementEdge(region, false);
+            string anchor = ConfigStore.NormalizeDockAnchor(region.Model.DockAnchor);
+            string targetEdge = ResolvePlacementEdge(region, isFromDrag);
             Point releasePosition = GetRegionPosition(region);
+            Rect usable = GetUsableRect();
 
             if (!string.IsNullOrEmpty(targetEdge))
             {
                 region.Model.DockEdge = targetEdge;
-                AssignDockOrderAtPosition(region, targetEdge);
+                if (string.Equals(anchor, RegionConfig.DockAnchorAuto, StringComparison.Ordinal))
+                {
+                    region.Model.TitleSide = "";
+                }
 
+                AssignDockOrderAtPosition(region, targetEdge);
                 region.RefreshDockLayout();
                 if (!string.Equals(previousEdge, targetEdge, StringComparison.Ordinal))
                 {
@@ -867,8 +834,8 @@ namespace GhostDesk
                 double anchorPosition =
                     string.Equals(targetEdge, RegionConfig.DockTop, StringComparison.Ordinal) ||
                     string.Equals(targetEdge, RegionConfig.DockBottom, StringComparison.Ordinal)
-                        ? releasePosition.X
-                        : releasePosition.Y;
+                        ? releasePosition.X - usable.Left
+                        : releasePosition.Y - usable.Top;
                 ApplyDockLayout(targetEdge, region, anchorPosition);
                 return;
             }
@@ -879,11 +846,12 @@ namespace GhostDesk
                 region.Model.DockOrder = 0;
                 region.RefreshDockLayout();
                 ApplyDockLayout(previousEdge);
-                ClampRegionIntoWorkspace(region);
             }
+
+            ClampRegionIntoWorkspace(region);
         }
 
-        private string FindDockEdge(RegionControl region)
+        private string FindDockEdge(RegionControl region, bool isFromDrag)
         {
             Rect rect = GetRegionRect(region);
             double band = GetDockBand();
@@ -894,18 +862,24 @@ namespace GhostDesk
             double rightDistance = Math.Max(0.0, usable.Right - rect.Right);
             double bottomDistance = Math.Max(0.0, usable.Bottom - rect.Bottom);
 
-            Point current = GetRegionPosition(region);
-            double deltaX = current.X - _groupMoveOriginPrimaryPosition.X;
-            double deltaY = current.Y - _groupMoveOriginPrimaryPosition.Y;
+            double deltaX = 0.0;
+            double deltaY = 0.0;
+            if (isFromDrag && _hasActiveRegionMoveOrigin)
+            {
+                Point current = GetRegionPosition(region);
+                deltaX = current.X - _groupMoveOriginPrimaryPosition.X;
+                deltaY = current.Y - _groupMoveOriginPrimaryPosition.Y;
+            }
 
-            return PickDockEdge(
+            return PickDockEdgeWithHistory(
                 leftDistance,
                 topDistance,
                 rightDistance,
                 bottomDistance,
                 band,
                 deltaX,
-                deltaY);
+                deltaY,
+                region != null ? region.Model.DockEdge : "");
         }
 
         /// <summary>
@@ -920,6 +894,27 @@ namespace GhostDesk
             double band,
             double deltaX,
             double deltaY)
+        {
+            return PickDockEdgeWithHistory(
+                leftDistance,
+                topDistance,
+                rightDistance,
+                bottomDistance,
+                band,
+                deltaX,
+                deltaY,
+                "");
+        }
+
+        internal static string PickDockEdgeWithHistory(
+            double leftDistance,
+            double topDistance,
+            double rightDistance,
+            double bottomDistance,
+            double band,
+            double deltaX,
+            double deltaY,
+            string previousEdge)
         {
             double[] distances =
             {
@@ -948,6 +943,22 @@ namespace GhostDesk
             if (nearest == double.MaxValue)
             {
                 return RegionConfig.DockNone;
+            }
+
+            // 角落并列时优先保持原贴边方向，避免沿顶边横向平移突然被翻成贴右竖排。
+            string normalizedPrev = NormalizeDockEdge(previousEdge);
+            if (!string.IsNullOrEmpty(normalizedPrev))
+            {
+                int prevIdx = Array.IndexOf(edges, normalizedPrev);
+                if (prevIdx >= 0 && distances[prevIdx] <= nearest + 1.0)
+                {
+                    bool prevHorizontal = prevIdx == 1 || prevIdx == 3;
+                    if ((prevHorizontal && Math.Abs(deltaY) <= 12.0) ||
+                        (!prevHorizontal && Math.Abs(deltaX) <= 12.0))
+                    {
+                        return normalizedPrev;
+                    }
+                }
             }
 
             bool preferHorizontal =
@@ -981,25 +992,41 @@ namespace GhostDesk
             return fallback;
         }
 
-        /// <summary>按分区朝向锁定、总开关和 Alt 修饰键决定本次贴边的目标边。</summary>
-        private string ResolvePlacementEdge(RegionControl region, bool movingGroup)
+        /// <summary>按分区贴边模式、Alt 修饰键和边缘距离决定本次贴边的目标边。</summary>
+        private string ResolvePlacementEdge(RegionControl region, bool isFromDrag)
         {
-            // 标题朝向不影响位置；按住 Alt 时才临时不贴边
-            if (IsAltPressed())
+            if (region == null)
             {
                 return RegionConfig.DockNone;
             }
 
-            return movingGroup
-                ? FindDockEdgeForMovingGroup(region)
-                : FindDockEdge(region);
+            if (isFromDrag && IsAltPressed())
+            {
+                return RegionConfig.DockNone;
+            }
+
+            string anchor = ConfigStore.NormalizeDockAnchor(region.Model.DockAnchor);
+            if (string.Equals(anchor, RegionConfig.DockAnchorFree, StringComparison.Ordinal))
+            {
+                return RegionConfig.DockNone;
+            }
+
+            if (string.Equals(anchor, RegionConfig.DockTop, StringComparison.Ordinal) ||
+                string.Equals(anchor, RegionConfig.DockBottom, StringComparison.Ordinal) ||
+                string.Equals(anchor, RegionConfig.DockLeft, StringComparison.Ordinal) ||
+                string.Equals(anchor, RegionConfig.DockRight, StringComparison.Ordinal))
+            {
+                return anchor;
+            }
+
+            return FindDockEdge(region, isFromDrag);
         }
 
         private string FindDockEdgeForMovingGroup(RegionControl region)
         {
             if (region == null || _movingGroup.Count <= 1)
             {
-                return FindDockEdge(region);
+                return FindDockEdge(region, true);
             }
 
             Rect rect = GetMovingGroupBounds();
@@ -1354,6 +1381,11 @@ namespace GhostDesk
             return (Keyboard.Modifiers & ModifierKeys.Alt) == ModifierKeys.Alt;
         }
 
+        private static bool IsCtrlPressed()
+        {
+            return (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control;
+        }
+
 
         private static void NormalizeRegionDock(RegionConfig model)
         {
@@ -1479,19 +1511,26 @@ namespace GhostDesk
             RegionControl primary,
             Point desired,
             out Point snapped,
-            out RegionControl attach)
+            out bool snappedX,
+            out bool snappedY)
         {
             snapped = desired;
-            attach = null;
+            snappedX = false;
+            snappedY = false;
+
+            double primaryWidth;
+            double primaryHeight;
+            GetRegionSize(primary, out primaryWidth, out primaryHeight);
 
             double primaryLeft = desired.X;
             double primaryTop = desired.Y;
-            double primaryRight = desired.X + primary.Model.Width;
-            double primaryBottom = desired.Y + primary.Model.Height;
+            double primaryRight = desired.X + primaryWidth;
+            double primaryBottom = desired.Y + primaryHeight;
             double bestDistance = double.MaxValue;
             double bestX = desired.X;
             double bestY = desired.Y;
-            RegionControl bestAttach = null;
+            bool bestSnappedX = false;
+            bool bestSnappedY = false;
 
             foreach (RegionControl other in _regions)
             {
@@ -1506,8 +1545,6 @@ namespace GhostDesk
                 bool sameRow = Math.Abs(primaryTop - rect.Top) <= SnapThreshold;
                 bool sameColumn = Math.Abs(primaryLeft - rect.Left) <= SnapThreshold;
 
-                // 只吸附到「并排」的位置，且始终留出统一间距 RegionGap：
-                // 贴近相邻分区时不会再压到对方身上（旧实现会把两块吸成重叠）。
                 if (sameRow &&
                     Math.Abs(primaryRight + RegionGap - rect.Left) <= SnapThreshold)
                 {
@@ -1515,11 +1552,13 @@ namespace GhostDesk
                         ref bestDistance,
                         ref bestX,
                         ref bestY,
-                        ref bestAttach,
-                        rect.Left - primary.Model.Width - RegionGap,
+                        ref bestSnappedX,
+                        ref bestSnappedY,
+                        rect.Left - primaryWidth - RegionGap,
                         rect.Top,
-                        desired,
-                        other);
+                        true,
+                        true,
+                        desired);
                 }
                 if (sameRow &&
                     Math.Abs(primaryLeft - RegionGap - rect.Right) <= SnapThreshold)
@@ -1528,11 +1567,13 @@ namespace GhostDesk
                         ref bestDistance,
                         ref bestX,
                         ref bestY,
-                        ref bestAttach,
+                        ref bestSnappedX,
+                        ref bestSnappedY,
                         rect.Right + RegionGap,
                         rect.Top,
-                        desired,
-                        other);
+                        true,
+                        true,
+                        desired);
                 }
                 if (sameColumn &&
                     Math.Abs(primaryBottom + RegionGap - rect.Top) <= SnapThreshold)
@@ -1541,11 +1582,13 @@ namespace GhostDesk
                         ref bestDistance,
                         ref bestX,
                         ref bestY,
-                        ref bestAttach,
+                        ref bestSnappedX,
+                        ref bestSnappedY,
                         rect.Left,
-                        rect.Top - primary.Model.Height - RegionGap,
-                        desired,
-                        other);
+                        rect.Top - primaryHeight - RegionGap,
+                        true,
+                        true,
+                        desired);
                 }
                 if (sameColumn &&
                     Math.Abs(primaryTop - RegionGap - rect.Bottom) <= SnapThreshold)
@@ -1554,27 +1597,32 @@ namespace GhostDesk
                         ref bestDistance,
                         ref bestX,
                         ref bestY,
-                        ref bestAttach,
+                        ref bestSnappedX,
+                        ref bestSnappedY,
                         rect.Left,
                         rect.Bottom + RegionGap,
-                        desired,
-                        other);
+                        true,
+                        true,
+                        desired);
                 }
             }
 
             snapped = new Point(bestX, bestY);
-            attach = bestAttach;
+            snappedX = bestSnappedX;
+            snappedY = bestSnappedY;
         }
 
         private static void TrySnapCandidate(
             ref double bestDistance,
             ref double bestX,
             ref double bestY,
-            ref RegionControl bestAttach,
+            ref bool bestSnappedX,
+            ref bool bestSnappedY,
             double x,
             double y,
-            Point desired,
-            RegionControl other)
+            bool snapX,
+            bool snapY,
+            Point desired)
         {
             double dx = x - desired.X;
             double dy = y - desired.Y;
@@ -1587,7 +1635,8 @@ namespace GhostDesk
             bestDistance = distance;
             bestX = x;
             bestY = y;
-            bestAttach = other;
+            bestSnappedX = snapX;
+            bestSnappedY = snapY;
         }
         private void MoveGroupBy(double deltaX, double deltaY)
         {
@@ -1641,7 +1690,13 @@ namespace GhostDesk
 
             double adjustX = 0.0;
             double adjustY = 0.0;
-            if (minX < left)
+            double groupWidth = maxX - minX;
+            double groupHeight = maxY - minY;
+            if (groupWidth > (right - left))
+            {
+                adjustX = left - minX;
+            }
+            else if (minX < left)
             {
                 adjustX = left - minX;
             }
@@ -1649,7 +1704,12 @@ namespace GhostDesk
             {
                 adjustX = right - maxX;
             }
-            if (minY < top)
+
+            if (groupHeight > (bottom - top))
+            {
+                adjustY = top - minY;
+            }
+            else if (minY < top)
             {
                 adjustY = top - minY;
             }
@@ -2648,7 +2708,12 @@ namespace GhostDesk
         }
 
         /// <summary>拖动时按其它分区/工作区的边与中线吸附，并画出参考线。</summary>
-        private void ApplyMoveGuides(RegionControl primary, ref double x, ref double y)
+        private void ApplyMoveGuides(
+            RegionControl primary,
+            ref double x,
+            ref double y,
+            bool allowSnapX = true,
+            bool allowSnapY = true)
         {
             if (!GuidesEnabled() || primary == null)
             {
@@ -2656,8 +2721,9 @@ namespace GhostDesk
                 return;
             }
 
-            double width = primary.Model.Width;
-            double height = primary.Model.Height;
+            double width;
+            double height;
+            GetRegionSize(primary, out width, out height);
             const double tolerance = 7.0;
 
             List<Rect> targets = GetGuideTargetRects(primary);
@@ -2667,27 +2733,30 @@ namespace GhostDesk
             double guideX = 0.0;
             bool hasGuideX = false;
 
-            double[] myXs = { x, x + (width / 2.0), x + width };
-            foreach (Rect target in targets)
+            if (allowSnapX)
             {
-                double[] targetXs =
+                double[] myXs = { x, x + (width / 2.0), x + width };
+                foreach (Rect target in targets)
                 {
-                    target.Left,
-                    target.Left + (target.Width / 2.0),
-                    target.Right
-                };
-
-                foreach (double myX in myXs)
-                {
-                    foreach (double targetX in targetXs)
+                    double[] targetXs =
                     {
-                        double distance = Math.Abs(targetX - myX);
-                        if (distance <= tolerance && distance < bestDxDistance)
+                        target.Left,
+                        target.Left + (target.Width / 2.0),
+                        target.Right
+                    };
+
+                    foreach (double myX in myXs)
+                    {
+                        foreach (double targetX in targetXs)
                         {
-                            bestDxDistance = distance;
-                            bestDx = targetX - myX;
-                            guideX = targetX;
-                            hasGuideX = true;
+                            double distance = Math.Abs(targetX - myX);
+                            if (distance <= tolerance && distance < bestDxDistance)
+                            {
+                                bestDxDistance = distance;
+                                bestDx = targetX - myX;
+                                guideX = targetX;
+                                hasGuideX = true;
+                            }
                         }
                     }
                 }
@@ -2698,27 +2767,30 @@ namespace GhostDesk
             double guideY = 0.0;
             bool hasGuideY = false;
 
-            double[] myYs = { y, y + (height / 2.0), y + height };
-            foreach (Rect target in targets)
+            if (allowSnapY)
             {
-                double[] targetYs =
+                double[] myYs = { y, y + (height / 2.0), y + height };
+                foreach (Rect target in targets)
                 {
-                    target.Top,
-                    target.Top + (target.Height / 2.0),
-                    target.Bottom
-                };
-
-                foreach (double myY in myYs)
-                {
-                    foreach (double targetY in targetYs)
+                    double[] targetYs =
                     {
-                        double distance = Math.Abs(targetY - myY);
-                        if (distance <= tolerance && distance < bestDyDistance)
+                        target.Top,
+                        target.Top + (target.Height / 2.0),
+                        target.Bottom
+                    };
+
+                    foreach (double myY in myYs)
+                    {
+                        foreach (double targetY in targetYs)
                         {
-                            bestDyDistance = distance;
-                            bestDy = targetY - myY;
-                            guideY = targetY;
-                            hasGuideY = true;
+                            double distance = Math.Abs(targetY - myY);
+                            if (distance <= tolerance && distance < bestDyDistance)
+                            {
+                                bestDyDistance = distance;
+                                bestDy = targetY - myY;
+                                guideY = targetY;
+                                hasGuideY = true;
+                            }
                         }
                     }
                 }

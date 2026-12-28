@@ -1188,7 +1188,7 @@ namespace GhostDesk
             if (region.IsFreeLayout)
             {
                 Border layoutBadge = CreatePillBadge(
-                    "自由摆放",
+                    "固定摆放",
                     GlassTheme.CreateBrush(28, 86, 196, 255),
                     GlassTheme.CreateBrush(68, 118, 214, 255),
                     GlassTheme.CreateBrush(255, 196, 234, 255));
@@ -1259,12 +1259,12 @@ namespace GhostDesk
         {
             if (region == null)
             {
-                return "自由摆放";
+                return "未贴边";
             }
 
             if (string.Equals(region.DockAnchor, RegionConfig.DockAnchorFree, StringComparison.OrdinalIgnoreCase))
             {
-                return "锁定自由";
+                return "不贴边";
             }
 
             string edge = region.DockEdge ?? "";
@@ -1285,7 +1285,7 @@ namespace GhostDesk
                 return "贴靠右侧";
             }
 
-            return "自由摆放";
+            return "未贴边";
         }
 
         private static bool HasCustomRegionMaterial(RegionConfig region)
@@ -1505,8 +1505,8 @@ namespace GhostDesk
 
             _enableSnapCheck = CreateSwitch(_config.EnableSnap == true, EnableSnap_Changed);
             dockStack.Children.Add(CreateSettingToggleRow(
-                "分区成组磁吸",
-                "拖动分区靠近相邻分区时自动吸附对齐，并支持成组联动平移",
+                "分区边缘磁吸对齐",
+                "拖动分区靠近相邻分区时自动吸附对齐并留出整齐间距（按住 Ctrl 拖动可成组联动相邻分区）",
                 _enableSnapCheck));
 
             dockStack.Children.Add(CreateRowDivider());
@@ -5307,7 +5307,7 @@ namespace GhostDesk
             sections.Add("【自定义图标位置与自动排序】");
             sections.Add("• 自动排序：正常快速拖动图标可交换或调整顺序，其余未固定图标会自动顺排。");
             sections.Add("• 拖动停留固定：在自动排序模式下，拖住图标到空白网格停留片刻出现「松手固定」蓝框后松手，即可将图标严格对齐网格固定到当前位置（在顺排格内停留仅调整顺序、不触发固定；可在「隐身与交互」中调节停留触发延迟）。");
-            sections.Add("• 自由摆放与整理：已固定图标右上角带青蓝角标点，可随拖随放；右键单个图标可「固定 / 取消固定位置」，右键分区 →「图标排列」可切换自由摆放或一键整理恢复自动排序。");
+            sections.Add("• 固定摆放与整理：已固定图标右上角带青蓝角标点，可随拖随放；右键单个图标可「固定 / 取消固定位置」，右键分区 →「图标排列」可切换固定摆放（切回自动排序会按当前顺序解除全部固定）或一键整理。");
 
             sections.Add("【分区内图标二次分类分组】");
             sections.Add("• 拖拽合并：将图标拖到另一图标或分组中心高亮处松手，即可合并成四宫格分组方格（也可右键新建或移入分组）。");

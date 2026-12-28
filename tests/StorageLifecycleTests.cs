@@ -1709,11 +1709,10 @@ namespace GhostDeskRegressionTests
                 "top",
                 normalize.Invoke(null, new object[] { " TOP " }),
                 "edge anchor");
-            // 「不贴边」已取消，旧值统一归一到 auto
             AssertEqual(
-                "auto",
+                "free",
                 normalize.Invoke(null, new object[] { "Free" }),
-                "removed free anchor falls back to auto");
+                "free anchor is preserved");
         }
 
         private static void TestAppScanner()
