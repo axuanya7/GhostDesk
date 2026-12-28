@@ -300,7 +300,7 @@ namespace GhostDesk
         /// <summary>启动还原后调用：收起状态的分区也按真实尺寸重新贴回它原来贴着的那条边。</summary>
         public void RealignAfterRestore()
         {
-            KeepDockedEdgeAfterResize(_expandedWidth, _expandedHeight);
+            KeepDockedEdgeAfterResize(_expandedWidth, _expandedHeight, false);
         }
 
         public void SetMaterialEditor(Action<RegionConfig> editor)
@@ -335,6 +335,9 @@ namespace GhostDesk
                 return;
             }
 
+            double previousWidth = double.IsNaN(Width) || Width <= 0 ? _expandedWidth : Width;
+            double previousHeight = double.IsNaN(Height) || Height <= 0 ? _expandedHeight : Height;
+
             UpdateDockChrome();
             if (_collapsed)
             {
@@ -346,6 +349,7 @@ namespace GhostDesk
                 Height = _expandedHeight;
             }
 
+            KeepDockedEdgeAfterResize(previousWidth, previousHeight, true);
             NotifyLayoutChanged();
         }
 
@@ -1919,19 +1923,18 @@ namespace GhostDesk
         }
 
         /// <summary>
-        /// 尺寸变化后保持贴边：变化前哪条边贴着工作区，变化后就把那条边重新对齐。
-        /// 只对“原本就贴着边”的分区生效，自由摆放的分区不受影响。
+        /// 尺寸变化后保持锚边：
+        /// 1) 标题在右边/底边时，收起/展开始终以标题所在边为锚点向内伸缩（即使未贴边也不会跳到对侧）；
+        /// 2) 已贴边或处于自动贴边边缘带内时（非 DockAnchorFree），重新贴齐工作区对应边。
         /// </summary>
-        private void KeepDockedEdgeAfterResize(double previousWidth, double previousHeight)
+        private void KeepDockedEdgeAfterResize(
+            double previousWidth,
+            double previousHeight,
+            bool anchorTitleEdge = true)
         {
-            string anchor = ConfigStore.NormalizeDockAnchor(_model.DockAnchor);
-            if (string.Equals(anchor, RegionConfig.DockAnchorFree, StringComparison.Ordinal))
-            {
-                return;
-            }
-
-            Rect work;
-            if (!TryGetWorkspace(out work) || previousWidth <= 0.0 || previousHeight <= 0.0)
+            double width = double.IsNaN(Width) ? ActualWidth : Width;
+            double height = double.IsNaN(Height) ? ActualHeight : Height;
+            if (width <= 0.0 || height <= 0.0 || previousWidth <= 0.0 || previousHeight <= 0.0)
             {
                 return;
             }
@@ -1948,51 +1951,76 @@ namespace GhostDesk
                 top = _model.Y;
             }
 
-            string dockEdge = (_model.DockEdge ?? "").Trim().ToLowerInvariant();
-            bool anchorLeft = string.Equals(dockEdge, RegionConfig.DockLeft, StringComparison.Ordinal);
-            bool anchorRight = string.Equals(dockEdge, RegionConfig.DockRight, StringComparison.Ordinal);
-            bool anchorTop = string.Equals(dockEdge, RegionConfig.DockTop, StringComparison.Ordinal);
-            bool anchorBottom = string.Equals(dockEdge, RegionConfig.DockBottom, StringComparison.Ordinal);
-
-            if (!anchorLeft && !anchorRight && !anchorTop && !anchorBottom)
-            {
-                const double band = 8.0;
-                anchorLeft = Math.Abs(left - work.Left) <= band;
-                anchorRight = Math.Abs(left + previousWidth - work.Right) <= band;
-                anchorTop = Math.Abs(top - work.Top) <= band;
-                anchorBottom = Math.Abs(top + previousHeight - work.Bottom) <= band;
-            }
-
-            if (!anchorLeft && !anchorRight && !anchorTop && !anchorBottom)
-            {
-                return;
-            }
-
-            double width = double.IsNaN(Width) ? ActualWidth : Width;
-            double height = double.IsNaN(Height) ? ActualHeight : Height;
-            if (width <= 0.0 || height <= 0.0)
-            {
-                return;
-            }
-
             double x = left;
             double y = top;
-            if (anchorRight)
+
+            if (anchorTitleEdge)
             {
-                x = work.Right - width;
-            }
-            else if (anchorLeft)
-            {
-                x = work.Left;
+                string titleSide = GetTitleSide();
+                if (string.Equals(titleSide, RegionConfig.DockRight, StringComparison.Ordinal))
+                {
+                    x = left + previousWidth - width;
+                }
+                else if (string.Equals(titleSide, RegionConfig.DockBottom, StringComparison.Ordinal))
+                {
+                    y = top + previousHeight - height;
+                }
             }
 
-            if (anchorBottom)
+            Rect work;
+            bool hasWork = TryGetWorkspace(out work);
+            string anchor = ConfigStore.NormalizeDockAnchor(_model.DockAnchor);
+            if (hasWork && !string.Equals(anchor, RegionConfig.DockAnchorFree, StringComparison.Ordinal))
             {
-                y = work.Bottom - height;
+                string dockEdge = (_model.DockEdge ?? "").Trim().ToLowerInvariant();
+                if (string.IsNullOrEmpty(dockEdge) &&
+                    (string.Equals(anchor, RegionConfig.DockLeft, StringComparison.Ordinal) ||
+                     string.Equals(anchor, RegionConfig.DockRight, StringComparison.Ordinal) ||
+                     string.Equals(anchor, RegionConfig.DockTop, StringComparison.Ordinal) ||
+                     string.Equals(anchor, RegionConfig.DockBottom, StringComparison.Ordinal)))
+                {
+                    dockEdge = anchor;
+                }
+
+                bool anchorLeft = string.Equals(dockEdge, RegionConfig.DockLeft, StringComparison.Ordinal);
+                bool anchorRight = string.Equals(dockEdge, RegionConfig.DockRight, StringComparison.Ordinal);
+                bool anchorTop = string.Equals(dockEdge, RegionConfig.DockTop, StringComparison.Ordinal);
+                bool anchorBottom = string.Equals(dockEdge, RegionConfig.DockBottom, StringComparison.Ordinal);
+
+                if (!anchorLeft && !anchorRight && !anchorTop && !anchorBottom)
+                {
+                    const double band = 16.0;
+                    anchorLeft = Math.Abs(left - work.Left) <= band;
+                    anchorRight = Math.Abs(left + previousWidth - work.Right) <= band;
+                    anchorTop = Math.Abs(top - work.Top) <= band;
+                    anchorBottom = Math.Abs(top + previousHeight - work.Bottom) <= band;
+                }
+
+                if (anchorRight)
+                {
+                    x = work.Right - width;
+                }
+                else if (anchorLeft)
+                {
+                    x = work.Left;
+                }
+
+                if (anchorBottom)
+                {
+                    y = work.Bottom - height;
+                }
+                else if (anchorTop)
+                {
+                    y = work.Top;
+                }
             }
-            else if (anchorTop)
+
+            if (hasWork)
             {
-                y = work.Top;
+                double maxX = Math.Max(work.Left, work.Right - width);
+                double maxY = Math.Max(work.Top, work.Bottom - height);
+                x = Math.Max(work.Left, Math.Min(maxX, x));
+                y = Math.Max(work.Top, Math.Min(maxY, y));
             }
 
             if (Math.Abs(x - left) < 0.5 && Math.Abs(y - top) < 0.5)

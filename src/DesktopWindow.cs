@@ -43,7 +43,7 @@ namespace GhostDesk
             new Dictionary<RegionControl, DateTime>();
         private const double SnapThreshold = 20.0;
         private const double DockThreshold = 2.0;
-        private const double ConnectedTolerance = 8.0;
+        private const double ConnectedTolerance = 10.0;
         private const double ConnectedGap = 4.0;
 
         /// <summary>同一侧分区之间的统一间距（成组吸附与贴边排布都用它）。</summary>
@@ -420,14 +420,70 @@ namespace GhostDesk
                 return;
             }
 
-            // 按住 Ctrl 主动成组平移：绝不强行把横排掰竖排或竖排掰横排，仅夹回工作区并各自按设置贴边。
+            // 按住 Ctrl 主动成组平移：两阶段批处理，先统一更新全部成员的模型状态再刷新布局，
+            // 避免第 1 个成员脱离旧边时触发 ApplyDockLayout(previousEdge) 把同组尚未处理的成员弹回原边。
             ClampMovingGroupToWorkArea();
-            foreach (RegionControl movingRegion in _movingGroup)
+
+            HashSet<string> affectedEdges = new HashSet<string>(StringComparer.Ordinal);
+            List<RegionControl> members = new List<RegionControl>(_movingGroup.Count);
+            List<RegionControl> undockedMembers = new List<RegionControl>();
+            HashSet<string> targetEdges = new HashSet<string>(StringComparer.Ordinal);
+
+            for (int i = 0; i < _movingGroup.Count; i++)
             {
-                if (movingRegion != null)
+                RegionControl movingRegion = _movingGroup[i];
+                if (movingRegion == null)
                 {
-                    ApplyDockPlacement(movingRegion, true);
+                    continue;
                 }
+
+                members.Add(movingRegion);
+                NormalizeRegionDock(movingRegion.Model);
+                string previousEdge = movingRegion.Model.DockEdge;
+                string anchor = ConfigStore.NormalizeDockAnchor(movingRegion.Model.DockAnchor);
+                string targetEdge = ResolvePlacementEdge(movingRegion, true);
+
+                if (!string.IsNullOrEmpty(previousEdge))
+                {
+                    affectedEdges.Add(previousEdge);
+                }
+
+                if (!string.IsNullOrEmpty(targetEdge))
+                {
+                    movingRegion.Model.DockEdge = targetEdge;
+                    if (string.Equals(anchor, RegionConfig.DockAnchorAuto, StringComparison.Ordinal))
+                    {
+                        movingRegion.Model.TitleSide = "";
+                    }
+                    affectedEdges.Add(targetEdge);
+                    targetEdges.Add(targetEdge);
+                }
+                else
+                {
+                    movingRegion.Model.DockEdge = RegionConfig.DockNone;
+                    movingRegion.Model.DockOrder = 0;
+                    undockedMembers.Add(movingRegion);
+                }
+            }
+
+            foreach (RegionControl movingRegion in members)
+            {
+                movingRegion.RefreshDockLayout();
+            }
+
+            foreach (string edge in targetEdges)
+            {
+                AssignDockOrdersByCurrentPosition(edge);
+            }
+
+            foreach (string edge in affectedEdges)
+            {
+                ApplyDockLayout(edge);
+            }
+
+            foreach (RegionControl movingRegion in undockedMembers)
+            {
+                ClampRegionIntoWorkspace(movingRegion);
             }
         }
 
@@ -1498,11 +1554,13 @@ namespace GhostDesk
 
             bool horizontal = (Math.Abs(a.Right - b.Left) <= ConnectedTolerance ||
                 Math.Abs(b.Right - a.Left) <= ConnectedTolerance) &&
-                Math.Abs(a.Top - b.Top) <= ConnectedTolerance;
+                (Math.Abs(a.Top - b.Top) <= ConnectedTolerance ||
+                 Math.Abs(a.Bottom - b.Bottom) <= ConnectedTolerance);
 
             bool vertical = (Math.Abs(a.Bottom - b.Top) <= ConnectedTolerance ||
                 Math.Abs(b.Bottom - a.Top) <= ConnectedTolerance) &&
-                Math.Abs(a.Left - b.Left) <= ConnectedTolerance;
+                (Math.Abs(a.Left - b.Left) <= ConnectedTolerance ||
+                 Math.Abs(a.Right - b.Right) <= ConnectedTolerance);
 
             return horizontal || vertical;
         }
@@ -1542,68 +1600,63 @@ namespace GhostDesk
                 }
 
                 Rect rect = GetRegionRect(other);
-                bool sameRow = Math.Abs(primaryTop - rect.Top) <= SnapThreshold;
-                bool sameColumn = Math.Abs(primaryLeft - rect.Left) <= SnapThreshold;
+                bool sameRowTop = Math.Abs(primaryTop - rect.Top) <= SnapThreshold;
+                bool sameRowBottom = Math.Abs(primaryBottom - rect.Bottom) <= SnapThreshold;
+                bool sameColLeft = Math.Abs(primaryLeft - rect.Left) <= SnapThreshold;
+                bool sameColRight = Math.Abs(primaryRight - rect.Right) <= SnapThreshold;
 
-                if (sameRow &&
-                    Math.Abs(primaryRight + RegionGap - rect.Left) <= SnapThreshold)
+                bool nearLeftOfOther = Math.Abs(primaryRight + RegionGap - rect.Left) <= SnapThreshold;
+                bool nearRightOfOther = Math.Abs(primaryLeft - RegionGap - rect.Right) <= SnapThreshold;
+                bool nearTopOfOther = Math.Abs(primaryBottom + RegionGap - rect.Top) <= SnapThreshold;
+                bool nearBottomOfOther = Math.Abs(primaryTop - RegionGap - rect.Bottom) <= SnapThreshold;
+
+                if (nearLeftOfOther)
                 {
-                    TrySnapCandidate(
-                        ref bestDistance,
-                        ref bestX,
-                        ref bestY,
-                        ref bestSnappedX,
-                        ref bestSnappedY,
-                        rect.Left - primaryWidth - RegionGap,
-                        rect.Top,
-                        true,
-                        true,
-                        desired);
+                    double targetX = rect.Left - primaryWidth - RegionGap;
+                    if (sameRowTop)
+                    {
+                        TrySnapCandidate(ref bestDistance, ref bestX, ref bestY, ref bestSnappedX, ref bestSnappedY, targetX, rect.Top, true, true, desired);
+                    }
+                    if (sameRowBottom)
+                    {
+                        TrySnapCandidate(ref bestDistance, ref bestX, ref bestY, ref bestSnappedX, ref bestSnappedY, targetX, rect.Bottom - primaryHeight, true, true, desired);
+                    }
                 }
-                if (sameRow &&
-                    Math.Abs(primaryLeft - RegionGap - rect.Right) <= SnapThreshold)
+                if (nearRightOfOther)
                 {
-                    TrySnapCandidate(
-                        ref bestDistance,
-                        ref bestX,
-                        ref bestY,
-                        ref bestSnappedX,
-                        ref bestSnappedY,
-                        rect.Right + RegionGap,
-                        rect.Top,
-                        true,
-                        true,
-                        desired);
+                    double targetX = rect.Right + RegionGap;
+                    if (sameRowTop)
+                    {
+                        TrySnapCandidate(ref bestDistance, ref bestX, ref bestY, ref bestSnappedX, ref bestSnappedY, targetX, rect.Top, true, true, desired);
+                    }
+                    if (sameRowBottom)
+                    {
+                        TrySnapCandidate(ref bestDistance, ref bestX, ref bestY, ref bestSnappedX, ref bestSnappedY, targetX, rect.Bottom - primaryHeight, true, true, desired);
+                    }
                 }
-                if (sameColumn &&
-                    Math.Abs(primaryBottom + RegionGap - rect.Top) <= SnapThreshold)
+                if (nearTopOfOther)
                 {
-                    TrySnapCandidate(
-                        ref bestDistance,
-                        ref bestX,
-                        ref bestY,
-                        ref bestSnappedX,
-                        ref bestSnappedY,
-                        rect.Left,
-                        rect.Top - primaryHeight - RegionGap,
-                        true,
-                        true,
-                        desired);
+                    double targetY = rect.Top - primaryHeight - RegionGap;
+                    if (sameColLeft)
+                    {
+                        TrySnapCandidate(ref bestDistance, ref bestX, ref bestY, ref bestSnappedX, ref bestSnappedY, rect.Left, targetY, true, true, desired);
+                    }
+                    if (sameColRight)
+                    {
+                        TrySnapCandidate(ref bestDistance, ref bestX, ref bestY, ref bestSnappedX, ref bestSnappedY, rect.Right - primaryWidth, targetY, true, true, desired);
+                    }
                 }
-                if (sameColumn &&
-                    Math.Abs(primaryTop - RegionGap - rect.Bottom) <= SnapThreshold)
+                if (nearBottomOfOther)
                 {
-                    TrySnapCandidate(
-                        ref bestDistance,
-                        ref bestX,
-                        ref bestY,
-                        ref bestSnappedX,
-                        ref bestSnappedY,
-                        rect.Left,
-                        rect.Bottom + RegionGap,
-                        true,
-                        true,
-                        desired);
+                    double targetY = rect.Bottom + RegionGap;
+                    if (sameColLeft)
+                    {
+                        TrySnapCandidate(ref bestDistance, ref bestX, ref bestY, ref bestSnappedX, ref bestSnappedY, rect.Left, targetY, true, true, desired);
+                    }
+                    if (sameColRight)
+                    {
+                        TrySnapCandidate(ref bestDistance, ref bestX, ref bestY, ref bestSnappedX, ref bestSnappedY, rect.Right - primaryWidth, targetY, true, true, desired);
+                    }
                 }
             }
 
