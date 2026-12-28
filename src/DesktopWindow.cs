@@ -71,6 +71,10 @@ namespace GhostDesk
         private bool _cachedForegroundIgnored;
         private bool _fullscreenDirty = true;
         private DateTime _lastFullscreenRectCheckUtc = DateTime.MinValue;
+        private IntPtr _cachedDesktopHostHwnd = IntPtr.Zero;
+        private DispatcherTimer _desktopZOrderTimer;
+        private int _desktopZOrderRecheckRemaining;
+        private DateTime _lastZOrderRecoverUtc = DateTime.MinValue;
         private bool _overlayRaised;
         private Rect _lastWorkArea = Rect.Empty;
         private bool _layoutRefreshPending;
@@ -102,6 +106,10 @@ namespace GhostDesk
             {
                 _paused = value;
                 _pendingHideAtUtc.Clear();
+                if (_paused)
+                {
+                    EnsureDesktopZOrder(true);
+                }
                 SetAllRegionsHidden(_paused ? false : true, _config.FadeSeconds);
                 NotifyPausedChanged();
             }
@@ -1901,6 +1909,11 @@ namespace GhostDesk
                 _layerRestoreTimer.Stop();
                 _layerRestoreTimer = null;
             }
+            if (_desktopZOrderTimer != null)
+            {
+                _desktopZOrderTimer.Stop();
+                _desktopZOrderTimer = null;
+            }
             if (_foregroundHook != IntPtr.Zero)
             {
                 NativeMethods.UnhookWinEvent(_foregroundHook);
@@ -2099,6 +2112,7 @@ namespace GhostDesk
         {
             _fullscreenDirty = true;
             _cachedForegroundHwnd = IntPtr.Zero;
+            ScheduleDesktopZOrderCheck(3);
         }
 
         private void UpdateInputTransparency()
@@ -2183,6 +2197,7 @@ namespace GhostDesk
                         {
                             _layoutRefreshPending = false;
                             RefreshDesktopLayout();
+                            EnsureDesktopZOrder(true);
                         }));
                 }
             }
@@ -2229,6 +2244,7 @@ namespace GhostDesk
             _paused = false;
             NotifyPausedChanged();
             _pendingHideAtUtc.Clear();
+            EnsureDesktopZOrder(true);
             foreach (RegionControl region in _regions)
             {
                 region.SetHidden(false, _config.FadeSeconds);
@@ -2810,6 +2826,77 @@ namespace GhostDesk
             Canvas.SetTop(_sizeBubble, Math.Max(0.0, rect.Bottom + 6.0));
         }
 
+        internal static IntPtr FindDesktopShellHost()
+        {
+            IntPtr progman = NativeMethods.FindWindow("Progman", null);
+            if (progman != IntPtr.Zero &&
+                NativeMethods.FindWindowEx(progman, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero)
+            {
+                return progman;
+            }
+
+            IntPtr found = IntPtr.Zero;
+            NativeMethods.EnumWindows(delegate(IntPtr hwnd, IntPtr lParam)
+            {
+                if (NativeMethods.FindWindowEx(hwnd, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero)
+                {
+                    found = hwnd;
+                    return false;
+                }
+                return true;
+            }, IntPtr.Zero);
+
+            return found != IntPtr.Zero ? found : progman;
+        }
+
+        private IntPtr GetDesktopShellHost()
+        {
+            if (_cachedDesktopHostHwnd != IntPtr.Zero &&
+                NativeMethods.IsWindow(_cachedDesktopHostHwnd) &&
+                NativeMethods.FindWindowEx(_cachedDesktopHostHwnd, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero)
+            {
+                return _cachedDesktopHostHwnd;
+            }
+
+            _cachedDesktopHostHwnd = FindDesktopShellHost();
+            return _cachedDesktopHostHwnd;
+        }
+
+        internal static bool IsWindowAbove(IntPtr candidateAbove, IntPtr targetBelow)
+        {
+            if (candidateAbove == IntPtr.Zero ||
+                targetBelow == IntPtr.Zero ||
+                candidateAbove == targetBelow)
+            {
+                return false;
+            }
+
+            IntPtr current = NativeMethods.GetWindow(targetBelow, NativeMethods.GW_HWNDPREV);
+            int guard = 0;
+            while (current != IntPtr.Zero && guard < 2048)
+            {
+                if (current == candidateAbove)
+                {
+                    return true;
+                }
+                current = NativeMethods.GetWindow(current, NativeMethods.GW_HWNDPREV);
+                guard++;
+            }
+
+            return false;
+        }
+
+        internal static bool IsTopmostWindow(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            return (NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64() &
+                    NativeMethods.WS_EX_TOPMOST) != 0;
+        }
+
         private void PositionBottom()
         {
             if (_hwnd == IntPtr.Zero)
@@ -2819,25 +2906,153 @@ namespace GhostDesk
 
             _overlayRaised = false;
 
-            // 先取消置顶，再沉到最底层
-            NativeMethods.SetWindowPos(
-                _hwnd,
-                NativeMethods.HWND_NOTOPMOST,
-                0,
-                0,
-                0,
-                0,
-                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE |
-                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
+            const uint baseFlags = NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE |
+                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER;
 
-            NativeMethods.SetWindowPos(
-                _hwnd,
-                NativeMethods.HWND_BOTTOM,
-                0,
-                0,
-                0,
-                0,
-                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOSENDCHANGING);
+            // 若之前临时置顶过，先解除置顶
+            if (IsTopmostWindow(_hwnd))
+            {
+                NativeMethods.SetWindowPos(_hwnd, NativeMethods.HWND_NOTOPMOST, 0, 0, 0, 0, baseFlags);
+            }
+
+            IntPtr desktopHost = GetDesktopShellHost();
+            if (desktopHost == IntPtr.Zero)
+            {
+                NativeMethods.SetWindowPos(
+                    _hwnd,
+                    NativeMethods.HWND_BOTTOM,
+                    0,
+                    0,
+                    0,
+                    0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE |
+                    NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOSENDCHANGING);
+                return;
+            }
+
+            IntPtr insertAfter = NativeMethods.GetWindow(desktopHost, NativeMethods.GW_HWNDPREV);
+            int guard = 0;
+            while (insertAfter == _hwnd && guard < 64)
+            {
+                insertAfter = NativeMethods.GetWindow(insertAfter, NativeMethods.GW_HWNDPREV);
+                guard++;
+            }
+
+            if (insertAfter == IntPtr.Zero || IsTopmostWindow(insertAfter))
+            {
+                // Win + D 时桌面宿主已被抬到非置顶层最顶端：
+                // 瞬时置顶再解除置顶，不抢焦点且不常驻置顶，精准落在桌面正上方、任务栏之下。
+                NativeMethods.SetWindowPos(_hwnd, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0, baseFlags);
+                NativeMethods.SetWindowPos(_hwnd, NativeMethods.HWND_NOTOPMOST, 0, 0, 0, 0, baseFlags);
+                return;
+            }
+
+            // 常规状态：直接锚定在桌面宿主上方紧邻的普通窗口之下，既压在桌面之上又不挡任何应用。
+            NativeMethods.SetWindowPos(_hwnd, insertAfter, 0, 0, 0, 0, baseFlags);
+        }
+
+        private void EnsureDesktopZOrder(bool force)
+        {
+            if (_hwnd == IntPtr.Zero || _keyboardEditing || _overlayRaised)
+            {
+                return;
+            }
+
+            if (WindowState == WindowState.Minimized)
+            {
+                WindowState = WindowState.Normal;
+            }
+
+            if (NativeMethods.IsIconic(_hwnd) || !NativeMethods.IsWindowVisible(_hwnd))
+            {
+                NativeMethods.ShowWindow(_hwnd, NativeMethods.SW_SHOWNOACTIVATE);
+            }
+
+            IntPtr desktopHost = GetDesktopShellHost();
+            if (desktopHost == IntPtr.Zero || !IsWindowAbove(desktopHost, _hwnd))
+            {
+                return;
+            }
+
+            DateTime nowUtc = DateTime.UtcNow;
+            if (!force && (nowUtc - _lastZOrderRecoverUtc).TotalMilliseconds < 120.0)
+            {
+                return;
+            }
+
+            _lastZOrderRecoverUtc = nowUtc;
+            PositionBottom();
+        }
+
+        private void ScheduleDesktopZOrderCheck(int rechecks)
+        {
+            if (_desktopZOrderTimer == null)
+            {
+                _desktopZOrderTimer = new DispatcherTimer();
+                _desktopZOrderTimer.Interval = TimeSpan.FromMilliseconds(70);
+                _desktopZOrderTimer.Tick += DesktopZOrderTimer_Tick;
+            }
+
+            if (rechecks > _desktopZOrderRecheckRemaining)
+            {
+                _desktopZOrderRecheckRemaining = rechecks;
+            }
+
+            if (!_desktopZOrderTimer.IsEnabled)
+            {
+                _desktopZOrderTimer.Start();
+            }
+        }
+
+        private void DesktopZOrderTimer_Tick(object sender, EventArgs e)
+        {
+            if (_desktopZOrderRecheckRemaining > 0)
+            {
+                _desktopZOrderRecheckRemaining--;
+            }
+
+            if (_hwnd == IntPtr.Zero)
+            {
+                _desktopZOrderRecheckRemaining = 0;
+                if (_desktopZOrderTimer != null)
+                {
+                    _desktopZOrderTimer.Stop();
+                }
+                return;
+            }
+
+            bool fullscreen = _config.PauseInFullscreen && IsForegroundFullscreen();
+            if (!fullscreen)
+            {
+                EnsureDesktopZOrder(false);
+
+                IntPtr foreground = NativeMethods.GetForegroundWindow();
+                IntPtr desktopHost = GetDesktopShellHost();
+                if (foreground != IntPtr.Zero &&
+                    foreground != _hwnd &&
+                    !IsDesktopShellWindow(foreground) &&
+                    !IsWindowOwnedByGhostDesk(foreground) &&
+                    !_overlayRaised &&
+                    _interactionRegions.Count == 0 &&
+                    _primaryMovingRegion == null &&
+                    !_keyboardEditing &&
+                    desktopHost != IntPtr.Zero &&
+                    !IsWindowAbove(desktopHost, foreground) &&
+                    IsWindowAbove(_hwnd, foreground))
+                {
+                    PositionBottom();
+                }
+
+                if (_paused)
+                {
+                    SetAllRegionsHidden(false, _config.FadeSeconds);
+                }
+            }
+
+            if (_desktopZOrderRecheckRemaining <= 0 && _desktopZOrderTimer != null)
+            {
+                _desktopZOrderTimer.Stop();
+            }
         }
 
         private void Timer_Tick(object sender, EventArgs e)
@@ -2851,6 +3066,8 @@ namespace GhostDesk
                 UpdateTimerCadence(false, false);
                 return;
             }
+
+            EnsureDesktopZOrder(false);
 
             if (_paused)
             {
@@ -3286,6 +3503,12 @@ namespace GhostDesk
             }
 
             ignored = false;
+            IntPtr desktopHost = GetDesktopShellHost();
+            if (desktopHost != IntPtr.Zero && IsWindowAbove(desktopHost, foreground))
+            {
+                return false;
+            }
+
             return CheckWindowFullscreenGeometry(foreground);
         }
 
